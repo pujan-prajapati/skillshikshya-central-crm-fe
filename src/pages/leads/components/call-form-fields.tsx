@@ -8,10 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { VoiceRecorder } from "@/components/voice-recorder";
 import { useLeadStatuses } from "@/hooks/use-lead-config";
-import { parseCallTime } from "@/lib/call-time";
-import { formatDuration } from "@/lib/leads-format";
+import { formatDurationPreview, parseCallTime } from "@/lib/call-time";
 import { DAY_CHIPS, TIME_CHIPS, dayFromNow } from "@/lib/quick-times";
-import { cn } from "@/lib/utils";
 import type { ApiCallDirection } from "@/types/leads-api";
 import type { CallRecording } from "./use-log-call";
 
@@ -21,46 +19,56 @@ const RECORDING_ACCEPT = "audio/*,.mp3,.m4a,.wav,.ogg,.oga,.opus,.aac,.webm";
 
 const DURATION_CHIPS = [
   { label: "30s", minutes: "0:30" },
-  { label: "1m", minutes: "1" },
-  { label: "2m", minutes: "2" },
-  { label: "5m", minutes: "5" },
-  { label: "10m", minutes: "10" },
-  { label: "15m", minutes: "15" },
+  { label: "1m", minutes: "1:00" },
+  { label: "2m", minutes: "2:00" },
+  { label: "5m", minutes: "5:00" },
+  { label: "10m", minutes: "10:00" },
+  { label: "15m", minutes: "15:00" },
 ];
 
 function sizeText(bytes: number) {
   return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-/** Call length as typed: minutes, or minutes and seconds (lib/call-time.ts), with one-tap lengths. */
+/** Call length as typed (e.g. 4:19, 4.19, 4m19s, 259), with live preview and one-tap lengths. */
 export function DurationField({
   value,
   onChange,
   label = "Duration",
   id,
+  error,
 }: {
   value: string;
-  onChange: (minutes: string) => void;
+  onChange: (duration: string) => void;
   label?: string;
   id?: string;
+  error?: string | null;
 }) {
+  const trimmed = value.trim();
   const seconds = parseCallTime(value);
+  const invalid = trimmed !== "" && seconds == null;
+  const fieldError = invalid ? "Invalid duration — try 4:19, 4.19, 4m19s, or 259" : (error ?? null);
   return (
     <div className="grid gap-2">
       <Label htmlFor={id}>{label}</Label>
       <Input
         id={id}
-        inputMode="decimal"
+        inputMode="text"
         autoComplete="off"
-        placeholder="e.g. 5 or 1:30"
+        placeholder="MM:SS, e.g. 4:19"
         value={value}
-        aria-invalid={seconds == null}
+        aria-invalid={fieldError != null}
         onChange={(e) => onChange(e.target.value)}
       />
-      {value.trim() && (
-        <p className={cn("-mt-1 text-xs", seconds == null ? "text-destructive" : "text-muted-foreground")}>
-          {seconds == null ? "Enter minutes, e.g. 5 or 1:30" : formatDuration(seconds)}
+      {fieldError ? (
+        <p role="alert" className="text-destructive -mt-1 text-xs">
+          {fieldError}
         </p>
+      ) : (
+        trimmed &&
+        seconds != null && (
+          <p className="text-muted-foreground -mt-1 text-xs">{formatDurationPreview(seconds)}</p>
+        )
       )}
       <div className="flex flex-wrap gap-1.5">
         {DURATION_CHIPS.map((c) => (
