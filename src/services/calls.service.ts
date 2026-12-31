@@ -19,4 +19,17 @@ export const callsService = {
     const { data } = await api.get<CallsSummary>("/calls/summary/", { params: clean(params) });
     return data;
   },
+  async exportCsv(params: CallsFilters) {
+    const response = await api.get<Blob>("/calls/export/", {
+      params: clean(params),
+      responseType: "blob",
+    });
+    const disposition = String(response.headers["content-disposition"] ?? "");
+    const match = /filename="([^"]+)"/.exec(disposition);
+    const today = new Date().toISOString().slice(0, 10);
+    return {
+      blob: response.data,
+      filename: match?.[1] ?? `calls-${today}.csv`,
+    };
+  },
 };

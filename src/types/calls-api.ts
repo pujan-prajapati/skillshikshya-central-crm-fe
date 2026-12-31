@@ -11,6 +11,7 @@ export interface ApiCall {
   caller: string;
   phone_number: string;
   duration_seconds: number;
+  duration_formatted?: string;
   outcome: string | null;
   notes: string | null;
   recording_url: string | null;
@@ -34,6 +35,7 @@ export interface CallsFilters {
 }
 
 export interface CallsParams extends CallsFilters {
+  ordering?: string;
   page?: number;
   page_size?: number;
 }

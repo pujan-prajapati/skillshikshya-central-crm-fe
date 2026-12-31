@@ -1,15 +1,22 @@
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
+  Download,
+  Loader2,
   PhoneIncoming,
   MessageCircle,
   PhoneOutgoing,
   PlayCircle,
   Plus,
   Search,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { toast } from "sonner";
 import { DailyBarChart, MeterList } from "@/components/charts";
 import { DateRange } from "@/components/date-range";
 import { Button } from "@/components/ui/button";
@@ -34,6 +41,8 @@ import {
 import { useRole } from "@/context/role";
 import { LogCallDialog } from "@/pages/leads/components/log-call-dialog";
 import { useCalls, useCallsSummary } from "@/hooks/use-calls";
+import { callsService } from "@/services/calls.service";
+import { apiErrorMessage } from "@/lib/api";
 import { useLeadStatuses } from "@/hooks/use-lead-config";
 import { useUsers } from "@/hooks/use-users";
 import { OutcomeBadge } from "@/pages/leads/components/lead-badges";
@@ -106,7 +115,7 @@ function CallRow({ call }: { call: ApiCall }) {
       </TableCell>
       <TableCell className="whitespace-nowrap tabular-nums">
         <span className="inline-flex items-center gap-1.5">
-          {formatDuration(call.duration_seconds)}
+          {call.duration_formatted ?? formatDuration(call.duration_seconds)}
           {call.recording && (
             <CallRecordingPlayer leadId={call.lead} callId={call.id} seconds={call.recording.duration_seconds} />
           )}
@@ -170,10 +179,12 @@ function Pager({
 }) {
   if (count <= PAGE_SIZE) return null;
   const totalPages = Math.max(1, Math.ceil(count / PAGE_SIZE));
+  const start = count === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const end = Math.min(count, start + Math.max(0, shown - 1));
   return (
-    <div className="bg-muted/50 flex items-center justify-between border-t px-6 py-3">
-      <span className="text-muted-foreground text-sm">
-        Showing {shown} of {count} calls
+    <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 sm:px-6">
+      <span className="text-muted-foreground text-sm tabular-nums">
+        Showing {start}–{end} of {count}
       </span>
       <div className="flex items-center gap-2">
         <Button aria-keyshortcuts="[" aria-label="Previous page" variant="ghost" size="icon" disabled={page <= 1} onClick={() => onPage(page - 1)}>
@@ -195,46 +206,107 @@ function Pager({
   );
 }
 
+function SortIcon({ field, ordering }: { field: string; ordering: string }) {
+  if (ordering === field) return <ArrowUp className="size-3.5" />;
+  if (ordering === `-${field}`) return <ArrowDown className="size-3.5" />;
+  return <ArrowUpDown className="text-muted-foreground/60 size-3.5" />;
+}
+
 export default function CallsPage() {
   const users = useUsers(1, 100, "", true);
   const { can } = useRole();
   const [adding, setAdding] = useState(false);
-
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [direction, setDirection] = useState("all");
-  const [outcome, setOutcome] = useState("all");
+  const [exporting, setExporting] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
   const statusesQ = useLeadStatuses();
-  const [by, setBy] = useState("all");
-  const [page, setPage] = useState(1);
+
+  const urlSearch = searchParams.get("q") ?? "";
+  const from = searchParams.get("from") ?? "";
+  const to = searchParams.get("to") ?? "";
+  const direction = searchParams.get("direction") ?? "all";
+  const outcome = searchParams.get("outcome") ?? "all";
+  const by = searchParams.get("by") ?? "all";
+  const ordering = searchParams.get("ordering") ?? "-call_timestamp";
+  const page = Math.max(1, Number(searchParams.get("page") ?? "1") || 1);
+
+  const [search, setSearch] = useState(urlSearch);
+
+  function updateParams(updates: Record<string, string | null>, resetPage = true) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const [k, v] of Object.entries(updates)) {
+          if (!v || v === "all") next.delete(k);
+          else next.set(k, v);
+        }
+        if (resetPage) next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+  }
 
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(search.trim()), 300);
+    const t = setTimeout(() => {
+      const trimmed = search.trim();
+      if (trimmed !== urlSearch) {
+        updateParams({ q: trimmed || null }, true);
+      }
+    }, 300);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
   const filters: CallsFilters = useMemo(
     () => ({
-      search: debounced || undefined,
+      search: urlSearch || undefined,
       date_from: from || undefined,
       date_to: to || undefined,
       direction: direction === "all" ? undefined : (direction as CallsFilters["direction"]),
       outcome: outcome === "all" ? undefined : outcome,
       created_by: by === "all" ? undefined : Number(by),
     }),
-    [debounced, from, to, direction, outcome, by],
+    [urlSearch, from, to, direction, outcome, by],
   );
 
-  // Any filter change goes back to the first page.
-  useEffect(() => setPage(1), [filters]);
+  const hasFilters = Boolean(
+    urlSearch || from || to || direction !== "all" || outcome !== "all" || by !== "all",
+  );
 
-  const list = useCalls({ ...filters, page, page_size: PAGE_SIZE });
+  function clearFilters() {
+    setSearch("");
+    setSearchParams({}, { replace: true });
+  }
+
+  function toggleSort(field: "call_timestamp" | "duration_seconds") {
+    const nextOrdering = ordering === `-${field}` ? field : `-${field}`;
+    updateParams({ ordering: nextOrdering }, true);
+  }
+
+  const list = useCalls({ ...filters, ordering, page, page_size: PAGE_SIZE });
   const summary = useCallsSummary(filters);
   const s = summary.data;
   const rows = list.data?.results ?? [];
   const count = list.data?.count ?? 0;
+
+  async function handleExport() {
+    setExporting(true);
+    try {
+      const { blob, filename } = await callsService.exportCsv(filters);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, "Could not export calls."));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -242,11 +314,17 @@ export default function CallsPage() {
         <div>
           <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Calls</h1>
         </div>
-        {can("leads.log_activity") && (
-          <Button aria-keyshortcuts="N" variant="brand" onClick={() => setAdding(true)}>
-            <Plus /> Add call
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => void handleExport()} disabled={exporting}>
+            {exporting ? <Loader2 className="animate-spin" /> : <Download />}
+            Export CSV
           </Button>
-        )}
+          {can("leads.log_activity") && (
+            <Button aria-keyshortcuts="N" variant="brand" onClick={() => setAdding(true)}>
+              <Plus /> Add call
+            </Button>
+          )}
+        </div>
       </div>
 
       <LogCallDialog open={adding} onClose={() => setAdding(false)} pickLead />
@@ -334,8 +412,13 @@ export default function CallsPage() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <DateRange from={from} to={to} onFromChange={setFrom} onToChange={setTo} />
-          <Select value={direction} onValueChange={setDirection}>
+          <DateRange
+            from={from}
+            to={to}
+            onFromChange={(v) => updateParams({ from: v })}
+            onToChange={(v) => updateParams({ to: v })}
+          />
+          <Select value={direction} onValueChange={(v) => updateParams({ direction: v })}>
             <SelectTrigger className="w-36">
               <SelectValue />
             </SelectTrigger>
@@ -346,7 +429,7 @@ export default function CallsPage() {
               <SelectItem value="whatsapp">WhatsApp</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={outcome} onValueChange={setOutcome}>
+          <Select value={outcome} onValueChange={(v) => updateParams({ outcome: v })}>
             <SelectTrigger className="w-44">
               <SelectValue />
             </SelectTrigger>
@@ -360,7 +443,7 @@ export default function CallsPage() {
             </SelectContent>
           </Select>
           {(users.data?.results.length ?? 0) > 0 && (
-            <Select value={by} onValueChange={setBy}>
+            <Select value={by} onValueChange={(v) => updateParams({ by: v })}>
               <SelectTrigger className="w-44">
                 <SelectValue />
               </SelectTrigger>
@@ -374,16 +457,40 @@ export default function CallsPage() {
               </SelectContent>
             </Select>
           )}
+          {hasFilters && (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              <X className="size-3.5" />
+              Clear filters
+            </Button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-6">When</TableHead>
+                <TableHead className="pl-6">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("call_timestamp")}
+                    className="hover:text-foreground inline-flex cursor-pointer items-center gap-1"
+                  >
+                    When
+                    <SortIcon field="call_timestamp" ordering={ordering} />
+                  </button>
+                </TableHead>
                 <TableHead>Lead</TableHead>
                 <TableHead>Direction</TableHead>
-                <TableHead>Duration</TableHead>
+                <TableHead>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("duration_seconds")}
+                    className="hover:text-foreground inline-flex cursor-pointer items-center gap-1"
+                  >
+                    Duration
+                    <SortIcon field="duration_seconds" ordering={ordering} />
+                  </button>
+                </TableHead>
                 <TableHead>Outcome</TableHead>
                 <TableHead>By</TableHead>
                 <TableHead>Notes</TableHead>
@@ -399,10 +506,29 @@ export default function CallsPage() {
                     </TableCell>
                   </TableRow>
                 ))}
-              {!list.isLoading && rows.length === 0 && (
+              {list.isError && !list.isLoading && (
+                <TableRow>
+                  <TableCell colSpan={COLS} className="py-10 text-center">
+                    <p className="text-destructive text-sm">Could not load calls.</p>
+                    <Button variant="outline" size="sm" className="mt-3" onClick={() => void list.refetch()}>
+                      Retry
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )}
+              {!list.isLoading && !list.isError && rows.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={COLS} className="text-muted-foreground py-10 text-center">
-                    No calls.
+                    {hasFilters ? (
+                      <div className="space-y-2">
+                        <p>No calls match these filters.</p>
+                        <Button variant="outline" size="sm" onClick={clearFilters}>
+                          Clear filters
+                        </Button>
+                      </div>
+                    ) : (
+                      "No calls yet."
+                    )}
                   </TableCell>
                 </TableRow>
               )}
@@ -412,7 +538,12 @@ export default function CallsPage() {
             </TableBody>
           </Table>
         </div>
-        <Pager page={page} count={count} shown={rows.length} onPage={setPage} />
+        <Pager
+          page={page}
+          count={count}
+          shown={rows.length}
+          onPage={(next) => updateParams({ page: next > 1 ? String(next) : null }, false)}
+        />
       </div>
     </div>
   );
