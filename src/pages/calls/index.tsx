@@ -10,9 +10,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { DailyBarChart, MeterList } from "@/components/charts";
 import { DateRange } from "@/components/date-range";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -43,16 +44,6 @@ import type { ApiCall, CallsFilters } from "@/types/calls-api";
 
 const PAGE_SIZE = 20;
 const COLS = 8;
-
-/** 90 → "1 min 30 sec", 8100 → "2 h 15 min". */
-function talkTime(seconds: number | undefined) {
-  if (!seconds) return "0 min";
-  if (seconds < 3600) return formatDuration(seconds);
-  const minutes = Math.round(seconds / 60);
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return m ? `${h} h ${m} min` : `${h} h`;
-}
 
 function Kpi({
   label,
@@ -262,18 +253,74 @@ export default function CallsPage() {
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi
-          label="Calls"
-          value={s?.calls}
-          sub={s && `${s.outbound} outbound · ${s.inbound} inbound`}
+          label="Total calls"
+          value={s?.total_calls ?? 0}
+          sub={s ? `${s.outbound} outbound · ${s.inbound} inbound` : "0 outbound · 0 inbound"}
           loading={summary.isLoading}
         />
-        <Kpi label="Leads called" value={s?.leads} loading={summary.isLoading} />
-        <Kpi label="Talk time" value={talkTime(s?.talk_seconds)} loading={summary.isLoading} />
         <Kpi
-          label="Average call"
-          value={s?.average_seconds ? formatDuration(s.average_seconds) : "—"}
+          label="Talk time"
+          value={s?.total_formatted ?? "00:00:00"}
           loading={summary.isLoading}
         />
+        <Kpi
+          label="Average duration"
+          value={s?.avg_seconds ? formatDuration(s.avg_seconds) : "00:00"}
+          loading={summary.isLoading}
+        />
+        <Kpi
+          label="Connect rate"
+          value={s ? `${Math.round(s.connect_rate * 100)}%` : "0%"}
+          sub={s ? `${s.connected_calls} connected` : "0 connected"}
+          loading={summary.isLoading}
+        />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-base">Calls per day</CardTitle>
+            <CardDescription>Daily call count in Nepal time (NPT)</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {summary.isLoading ? (
+              <Skeleton className="h-44 w-full" />
+            ) : (
+              <DailyBarChart
+                data={(s?.by_day ?? []).map((d) => ({ date: d.date, value: d.calls }))}
+                unit={["call", "calls"]}
+                emptyText="No calls in this range."
+              />
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Top callers</CardTitle>
+            <CardDescription>Up to 10 callers by number of calls</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {summary.isLoading ? (
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-8 w-full" />
+                ))}
+              </div>
+            ) : (s?.by_user.length ?? 0) === 0 ? (
+              <p className="text-muted-foreground py-8 text-center text-sm">No callers yet.</p>
+            ) : (
+              <MeterList
+                rows={(s?.by_user ?? []).map((u) => ({
+                  label: u.name,
+                  value: u.calls,
+                  share: s?.total_calls ? Math.round((u.calls / s.total_calls) * 100) : 0,
+                  muted: u.user_id == null,
+                }))}
+              />
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <div className="bg-card overflow-hidden rounded-lg border">

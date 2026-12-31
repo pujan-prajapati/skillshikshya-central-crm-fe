@@ -38,12 +38,34 @@ export interface CallsParams extends CallsFilters {
   page_size?: number;
 }
 
-/** GET /api/calls/summary/ — totals for the same filters. */
+/** GET /api/calls/summary/ — totals, daily buckets (NPT), and top 10 callers. */
+export interface CallsSummaryDay {
+  date: string;
+  calls: number;
+  seconds: number;
+}
+
+export interface CallsSummaryUser {
+  user_id: number | null;
+  name: string;
+  calls: number;
+  seconds: number;
+}
+
 export interface CallsSummary {
+  total_calls: number;
+  inbound: number;
+  outbound: number;
+  total_seconds: number;
+  total_formatted: string;
+  avg_seconds: number;
+  connected_calls: number;
+  connect_rate: number;
+  by_day: CallsSummaryDay[];
+  by_user: CallsSummaryUser[];
+  /** Legacy fields kept for compatibility. */
   calls: number;
   leads: number;
   talk_seconds: number;
   average_seconds: number;
-  inbound: number;
-  outbound: number;
 }
