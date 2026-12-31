@@ -64,6 +64,59 @@ const EMPTY_CALL: CallForm = {
   nextAction: "",
 };
 
+/** Mirrors backend parse_duration_to_seconds (apps/callminutes/utils.py). */
+function parseDurationInput(value: string): { seconds: number | null; error: string | null; preview: string } {
+  const s = value.trim();
+  if (!s) return { seconds: null, error: null, preview: "" };
+
+  let minutes = 0;
+  let seconds = 0;
+
+  const colon = s.split(":");
+  if (colon.length === 2 || colon.length === 3) {
+    const parts = colon.map(Number);
+    if (parts.some((p) => !Number.isFinite(p))) {
+      return { seconds: null, error: "Use MM:SS (e.g. 4:19).", preview: "" };
+    }
+    if (colon.length === 2) {
+      minutes = parts[0];
+      seconds = parts[1];
+    } else {
+      minutes = parts[0] * 60 + parts[1];
+      seconds = parts[2];
+    }
+  } else if (s.includes("m") && s.includes("s")) {
+    const mIdx = s.indexOf("m");
+    const sIdx = s.indexOf("s");
+    if (mIdx < 0 || sIdx < 0 || mIdx > sIdx) {
+      return { seconds: null, error: "Use MM:SS (e.g. 4:19).", preview: "" };
+    }
+    minutes = Number(s.slice(0, mIdx)) || 0;
+    seconds = Number(s.slice(mIdx + 1, sIdx)) || 0;
+  } else if (s.includes(".")) {
+    const [whole, frac] = s.split(".");
+    minutes = Number(whole) || 0;
+    seconds = Number((frac || "").padStart(2, "0").slice(0, 2)) || 0;
+  } else {
+    seconds = Number(s);
+    if (!Number.isFinite(seconds)) {
+      return { seconds: null, error: "Use MM:SS (e.g. 4:19).", preview: "" };
+    }
+  }
+
+  const total = minutes * 60 + seconds;
+  if (!Number.isFinite(total) || total < 0) {
+    return { seconds: null, error: "Use MM:SS (e.g. 4:19).", preview: "" };
+  }
+  const m = Math.floor(total / 60);
+  const sec = total % 60;
+  return {
+    seconds: total,
+    error: null,
+    preview: `= ${m} min ${sec.toString().padStart(2, "0")} sec`,
+  };
+}
+
 interface FollowUpForm {
   scheduledAt: string;
   assignedTo: string;
@@ -95,11 +148,20 @@ export function LeadActionDialogs({ action, lead, onClose }: Props) {
   const [call, setCall] = useState<CallForm>(EMPTY_CALL);
   const [fu, setFu] = useState<FollowUpForm>(EMPTY_FU);
   const [assignTo, setAssignTo] = useState("");
+  const [durationError, setDurationError] = useState<string | null>(null);
+  const [durationPreview, setDurationPreview] = useState<string>("");
 
   // Pre-select the current owner when the Assign dialog opens.
   useEffect(() => {
     if (action === "assign") setAssignTo(lead?.assignedTo ?? "");
   }, [action, lead?.assignedTo]);
+
+  // Live duration preview + validation, mirroring the backend parser.
+  useEffect(() => {
+    const { error, preview } = parseDurationInput(call.duration);
+    setDurationError(error);
+    setDurationPreview(preview);
+  }, [call.duration]);
   const setC = <K extends keyof CallForm>(k: K, v: CallForm[K]) =>
     setCall((c) => ({ ...c, [k]: v }));
   const setF = <K extends keyof FollowUpForm>(k: K, v: FollowUpForm[K]) =>
@@ -124,13 +186,24 @@ export function LeadActionDialogs({ action, lead, onClose }: Props) {
       setCall(EMPTY_CALL);
       return;
     }
+
+    // Validate duration client-side so the error shows on the field itself.
+    const { seconds, error } = parseDurationInput(call.duration);
+    if (error || seconds == null) {
+      setDurationError(error ?? "Enter a valid duration (e.g. 4:19).");
+      return;
+    }
+    setDurationError(null);
+
+    // Send the raw text as duration_input; the backend parses it into seconds.
+    // The old code multiplied minutes by 60 (4.5 → 270s), which mis-charged counselors.
     addCall.mutate(
       {
         call_timestamp: new Date().toISOString(),
         caller: user?.id ?? null,
         direction: call.direction,
         outcome: call.outcome || null,
-        duration_seconds: call.duration ? Math.round(Number(call.duration) * 60) : null,
+        duration_input: call.duration.trim() || null,
         recording_url: call.recording.trim() || null,
         notes: call.notes.trim() || null,
         next_followup_at: call.nextFollowUp ? toNepalIso(call.nextFollowUp) : null,
@@ -140,6 +213,8 @@ export function LeadActionDialogs({ action, lead, onClose }: Props) {
       {
         onSuccess: () => {
           setCall(EMPTY_CALL);
+          setDurationError(null);
+          setDurationPreview("");
           onClose();
         },
       },
@@ -215,14 +290,21 @@ export function LeadActionDialogs({ action, lead, onClose }: Props) {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label>Duration (minutes)</Label>
+                <Label>Duration</Label>
                 <Input
-                  type="number"
-                  min={0}
-                  placeholder="e.g. 4"
+                  type="text"
+                  placeholder="4:19"
                   value={call.duration}
                   onChange={(e) => setC("duration", e.target.value)}
+                  className={durationError ? "border-destructive" : undefined}
                 />
+                <p className="text-muted-foreground text-[10px] font-normal">MM:SS, e.g. 4:19</p>
+                {durationPreview && (
+                  <p className="text-sm font-medium">{durationPreview}</p>
+                )}
+                {durationError && (
+                  <p className="text-destructive text-sm">{durationError}</p>
+                )}
               </div>
               <div className="grid gap-2">
                 <Label>Recording link</Label>
