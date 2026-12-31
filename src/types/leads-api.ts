@@ -202,6 +202,8 @@ export interface ApiLeadCall {
   caller_name?: string;
   phone_number: string | null;
   duration_seconds: number | null;
+  /** Flexible duration input sent to the backend (e.g. "4:19", "4.19", "259"). */
+  duration_input?: string | null;
   outcome: string | null;
   notes: string | null;
   recording_url: string | null;
@@ -210,6 +212,8 @@ export interface ApiLeadCall {
   created_by?: number | null;
   created_by_name?: string;
   created_at: string;
+  /** Returned by the backend on call creation: counselor's remaining balance in seconds. */
+  remaining_seconds?: number | null;
 }
 
 export type ApiActivityType =
