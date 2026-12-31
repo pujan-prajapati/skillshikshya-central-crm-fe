@@ -1,4 +1,5 @@
 import { Phone, PhoneMissed, X } from "lucide-react";
+import { isAxiosError } from "axios";
 import { useCallback, useState } from "react";
 import { Chip } from "@/components/chips";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ import { useCourses } from "@/hooks/use-courses";
 import { useLeadOptions } from "@/hooks/use-lead-options";
 import { useApiLead } from "@/hooks/use-leads";
 import type { ApiLead, ApiLeadAction } from "@/types/leads-api";
-import { parseCallTime } from "@/lib/call-time";
+import { parseDurationInput } from "@/lib/call-time";
 import { followUpIso, formatPhone, splitFollowUp } from "@/lib/leads-format";
 import { sameNumber } from "@/lib/phone";
 import {
@@ -145,6 +146,7 @@ function LogCallForm({
     pickLead ? { ...EMPTY_CALL, callDate: now.date, callTime: now.time } : EMPTY_CALL,
   );
   const [recording, setRecording] = useState(false);
+  const [durationError, setDurationError] = useState("");
   const [pickedLead, setPickedLead] = useState("");
   const [leadSearch, setLeadSearch] = useState("");
   const leadOptionsQ = useLeadOptions(pickLead ? leadSearch : "");
@@ -223,6 +225,7 @@ function LogCallForm({
   const noFollowUp = action?.kind === "not_interested";
 
   async function submit() {
+    setDurationError("");
     let draft: CallDraft = call;
     if (wantsBatch) {
       const problems = nextBatchProblems(nextBatch);
@@ -237,7 +240,16 @@ function LogCallForm({
       };
     }
     if (switchTo) draft = { ...draft, switchCourse: switchTo.id };
-    if (!(await logCall.log(draft, (e) => setNextBatchErrors(nextBatchErrorsOf(e))))) return;
+    if (!(await logCall.log(draft, (error) => {
+      setNextBatchErrors(nextBatchErrorsOf(error));
+      if (isAxiosError<{ duration_input?: string | string[]; duration_seconds?: string | string[]; detail?: string }>(error)) {
+        const data = error.response?.data;
+        const fieldError = data?.duration_input ?? data?.duration_seconds;
+        const message = Array.isArray(fieldError) ? fieldError[0] : fieldError;
+        if (message) setDurationError(message);
+        else if (data?.detail?.startsWith("Insufficient call minutes")) setDurationError(data.detail);
+      }
+    }))) return;
     const convert = action?.kind === "enrolled" && (can("enrollment.create") || can("enrollment.manage"));
     if (convert && target?.apiId != null) onEnroll({ apiId: target.apiId, name: lead?.fullName });
     onClose();
@@ -261,7 +273,7 @@ function LogCallForm({
         variant="brand"
         onClick={() => void submit()}
         disabled={
-          saving || recording || target?.apiId == null || (pickLead && !call.callDate) || parseCallTime(call.duration) == null
+          saving || recording || target?.apiId == null || (pickLead && !call.callDate) || parseDurationInput(call.duration) == null
         }
       >
         {pickLead ? "Add call" : "Log call"}
@@ -378,7 +390,10 @@ function LogCallForm({
             onBusyChange={setRecording}
             disabled={saving}
           />
-          <DurationField value={call.duration} onChange={(v) => set("duration", v)} />
+          <DurationField exact value={call.duration} error={durationError} onChange={(value) => {
+            setDurationError("");
+            set("duration", value);
+          }} />
         </div>
 
         <div className="grid content-start gap-4">

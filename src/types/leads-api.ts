@@ -276,6 +276,8 @@ export interface ApiLeadCall {
   caller_name?: string;
   phone_number: string | null;
   duration_seconds: number | null;
+  duration_input?: string;
+  remaining_seconds?: number | null;
   /** The status picked as the outcome, by name (older calls: a code like no_answer). */
   outcome: string | null;
   /** Write only: the lead status picked as the outcome; it becomes the lead's status. */

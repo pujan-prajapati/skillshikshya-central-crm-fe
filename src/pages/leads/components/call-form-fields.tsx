@@ -1,5 +1,5 @@
 import { FileAudio, MessageCircle, PhoneIncoming, PhoneOutgoing, Upload, X } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Chip } from "@/components/chips";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { VoiceRecorder } from "@/components/voice-recorder";
 import { useLeadStatuses } from "@/hooks/use-lead-config";
-import { parseCallTime } from "@/lib/call-time";
+import { parseCallTime, parseDurationInput } from "@/lib/call-time";
+import { minutesText } from "@/lib/call-minutes";
 import { formatDuration } from "@/lib/leads-format";
 import { DAY_CHIPS, TIME_CHIPS, dayFromNow } from "@/lib/quick-times";
 import { cn } from "@/lib/utils";
@@ -38,36 +39,45 @@ export function DurationField({
   onChange,
   label = "Duration",
   id,
+  exact = false,
+  error,
 }: {
   value: string;
   onChange: (minutes: string) => void;
   label?: string;
   id?: string;
+  exact?: boolean;
+  error?: string;
 }) {
-  const seconds = parseCallTime(value);
+  const fieldId = useId();
+  const inputId = id ?? fieldId;
+  const seconds = exact ? parseDurationInput(value) : parseCallTime(value);
+  const message = error || (seconds == null ? (exact ? "Enter a valid duration, e.g. 4:19." : "Enter minutes, e.g. 5 or 1:30") : "");
+  const help = message || (value.trim() && seconds != null
+    ? (exact ? `= ${minutesText(seconds)}` : formatDuration(seconds)) : "");
   return (
     <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
+      <Label htmlFor={inputId}>{label}</Label>
       <Input
-        id={id}
-        inputMode="decimal"
+        id={inputId}
+        inputMode={exact ? "text" : "decimal"}
         autoComplete="off"
-        placeholder="e.g. 5 or 1:30"
+        placeholder={exact ? "MM:SS, e.g. 4:19" : "e.g. 5 or 1:30"}
         value={value}
-        aria-invalid={seconds == null}
+        aria-invalid={Boolean(message)}
+        aria-describedby={help ? `${inputId}-help` : undefined}
         onChange={(e) => onChange(e.target.value)}
       />
-      {value.trim() && (
-        <p className={cn("-mt-1 text-xs", seconds == null ? "text-destructive" : "text-muted-foreground")}>
-          {seconds == null ? "Enter minutes, e.g. 5 or 1:30" : formatDuration(seconds)}
+      {help && (
+        <p id={`${inputId}-help`} aria-live="polite" className={cn("-mt-1 text-xs", message ? "text-destructive" : "text-muted-foreground")}>
+          {help}
         </p>
       )}
       <div className="flex flex-wrap gap-1.5">
-        {DURATION_CHIPS.map((c) => (
-          <Chip key={c.label} active={value === c.minutes} onClick={() => onChange(value === c.minutes ? "" : c.minutes)}>
-            {c.label}
-          </Chip>
-        ))}
+        {DURATION_CHIPS.map((c) => {
+          const duration = exact && !c.minutes.includes(":") ? `${c.minutes}:00` : c.minutes;
+          return <Chip key={c.label} active={value === duration} onClick={() => onChange(value === duration ? "" : duration)}>{c.label}</Chip>;
+        })}
       </div>
     </div>
   );

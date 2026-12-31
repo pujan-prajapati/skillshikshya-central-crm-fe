@@ -11,11 +11,18 @@ export function useCalls(params: CallsParams, enabled = true) {
   });
 }
 
-export function useCallsSummary(params: CallsFilters, enabled = true) {
+export function useCallSummary(params: CallsFilters, enabled = true) {
   return useQuery({
     queryKey: ["calls", "summary", params],
     queryFn: () => callsService.summary(params),
     enabled,
-    placeholderData: keepPreviousData,
+  });
+}
+
+export function useCallBranches(enabled: boolean) {
+  return useQuery({
+    queryKey: ["calls", "branches"],
+    queryFn: callsService.branches,
+    enabled,
   });
 }
