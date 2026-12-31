@@ -56,6 +56,9 @@ export function Combobox({
 }: ComboboxProps) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
+  // The option last picked here: a server search can drop it from `options`
+  // once the search resets, and the trigger must still show its label.
+  const [picked, setPicked] = React.useState<ComboboxOption | null>(null);
   const debounced = useDebouncedValue(search, debounce);
   const serverSearch = !!onSearchChange;
 
@@ -69,7 +72,8 @@ export function Combobox({
   }, [open]);
 
   const selected = options.find((o) => o.value === value);
-  const triggerLabel = selected?.label ?? (value ? selectedLabel : undefined);
+  const triggerLabel =
+    selected?.label ?? (picked && picked.value === value ? picked.label : undefined) ?? (value ? selectedLabel : undefined);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -80,22 +84,25 @@ export function Combobox({
           aria-expanded={open}
           disabled={disabled}
           className={cn(
-            "border-input focus-visible:border-ring focus-visible:ring-ring/50 flex h-9 w-full items-center justify-between gap-2 rounded-md border bg-transparent px-3 py-2 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50",
+            "border-input focus-visible:border-ring focus-visible:ring-ring/10 bg-card shadow-xs flex h-10 w-full min-w-0 items-center justify-between gap-2 rounded-md border py-2 pr-2.5 pl-3 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
         >
-          <span className={cn("line-clamp-1 text-left", !triggerLabel && "text-muted-foreground")}>
+          <span
+            title={triggerLabel}
+            className={cn("min-w-0 flex-1 truncate text-left", !triggerLabel && "text-muted-foreground")}
+          >
             {triggerLabel ?? placeholder}
           </span>
           <ChevronsUpDownIcon className="size-4 shrink-0 opacity-50" />
         </button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[var(--radix-popover-trigger-width)] min-w-56 p-0"
+        className="flex w-[var(--radix-popover-trigger-width)] min-w-56 flex-col overflow-hidden p-0"
         align="start"
         portal={false}
       >
-        <Command shouldFilter={!serverSearch}>
+        <Command shouldFilter={!serverSearch} className="min-h-0">
           <CommandInput
             value={search}
             onValueChange={setSearch}
@@ -115,6 +122,7 @@ export function Combobox({
                   key={o.value}
                   value={o.label}
                   onSelect={() => {
+                    setPicked(o);
                     onChange(o.value);
                     setOpen(false);
                   }}

@@ -1,7 +1,7 @@
-import { RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
-import { useState } from "react";
+import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MultiFilterSelect } from "@/components/ui/multi-filter-select";
 import {
   Select,
   SelectContent,
@@ -9,49 +9,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { JOIN_TYPES } from "@/lib/join-type";
+import { DEFAULT_FILTERS, type LeadFilterState } from "@/lib/lead-filter-state";
+import { ORIGIN_OPTIONS } from "@/lib/lead-origin";
 import { cn } from "@/lib/utils";
 
-export interface LeadFilterState {
-  search: string;
-  status: string;
-  source: string;
-  type: string;
-  course: string;
-  assignedTo: string;
-  priority: string;
-  overdueOnly: boolean;
-  unassignedOnly: boolean;
-  /** Exact created day, `YYYY-MM-DD` ("" = unset) — maps to `?created_date=`. */
-  createdDate: string;
-  /** Created on or after, `YYYY-MM-DD` ("" = unset) — maps to `?from_date=`. */
-  dateFrom: string;
-  /** Created on or before, `YYYY-MM-DD` ("" = unset) — maps to `?to_date=`. */
-  dateTo: string;
-}
-
-export const DEFAULT_FILTERS: LeadFilterState = {
-  search: "",
-  status: "all",
-  source: "all",
-  type: "all",
-  course: "all",
-  assignedTo: "all",
-  priority: "all",
-  overdueOnly: false,
-  unassignedOnly: false,
-  createdDate: "",
-  dateFrom: "",
-  dateTo: "",
-};
+export type { LeadFilterState } from "@/lib/lead-filter-state";
 
 export interface FilterOption {
   value: string;
@@ -61,50 +24,47 @@ export interface FilterOption {
 export interface LeadFilterOptions {
   statuses: FilterOption[];
   sources: FilterOption[];
-  types: FilterOption[];
   courses: FilterOption[];
   counselors: FilterOption[];
   priorities: FilterOption[];
+  /** OTJ partners, for the partner filter (empty without the OTJ right). */
+  otjPartners?: FilterOption[];
+  /** The course filter's server search hits (else `courses`). */
+  courseHits?: FilterOption[];
 }
+
+// Students (a confirmed enrollment) are on the Students page, not in the lead
+// tabs, so only the enrollments a lead can still have are offered.
+const ENROLLMENT_STATUSES: FilterOption[] = [
+  { value: "pending", label: "Pending" },
+  { value: "cancelled", label: "Cancelled" },
+];
 
 interface Props {
   value: LeadFilterState;
   onChange: (next: LeadFilterState) => void;
   options: LeadFilterOptions;
-  /** API path can't filter unassigned/archived server-side; hide those toggles. */
-  showScopeToggles?: boolean;
+  /** The list's sort control, shown at the end of the first row. */
+  sort?: React.ReactNode;
+  /** Course search on the server (`/api/courses/?search=`): options.courses then holds the hits. */
+  onCourseSearch?: (search: string) => void;
+  coursesLoading?: boolean;
+  /** id → name for picked courses that are not in the current search page. */
+  courseLabels?: Record<string, string>;
+  /** Filters for the open tab only (the Next batch tab's batch and start dates), after the others. */
+  extra?: React.ReactNode;
 }
 
-const labelIn = (opts: FilterOption[], v: string) => opts.find((o) => o.value === v)?.label ?? v;
-
-/** Applied (non-default) filters as removable chips, labels resolved via options. */
-function activeChips(
-  v: LeadFilterState,
-  o: LeadFilterOptions,
-): { key: string; label: string; clear: LeadFilterState }[] {
-  const chips: { key: string; label: string; clear: LeadFilterState }[] = [];
-  if (v.status !== "all") chips.push({ key: "status", label: `Status: ${labelIn(o.statuses, v.status)}`, clear: { ...v, status: "all" } });
-  if (v.source !== "all") chips.push({ key: "source", label: `Source: ${labelIn(o.sources, v.source)}`, clear: { ...v, source: "all" } });
-  if (v.type !== "all") chips.push({ key: "type", label: `Type: ${labelIn(o.types, v.type)}`, clear: { ...v, type: "all" } });
-  if (v.course !== "all") chips.push({ key: "course", label: `Course: ${labelIn(o.courses, v.course)}`, clear: { ...v, course: "all" } });
-  if (v.assignedTo === "unassigned") chips.push({ key: "assignedTo", label: "Unassigned", clear: { ...v, assignedTo: "all" } });
-  else if (v.assignedTo !== "all") chips.push({ key: "assignedTo", label: `Counselor: ${labelIn(o.counselors, v.assignedTo)}`, clear: { ...v, assignedTo: "all" } });
-  if (v.priority !== "all") chips.push({ key: "priority", label: `Priority: ${labelIn(o.priorities, v.priority)}`, clear: { ...v, priority: "all" } });
-  if (v.dateFrom || v.dateTo) {
-    const label = v.dateFrom && v.dateTo
-      ? `Created ${v.dateFrom} → ${v.dateTo}`
-      : v.dateFrom
-        ? `Created from ${v.dateFrom}`
-        : `Created up to ${v.dateTo}`;
-    chips.push({ key: "created-range", label, clear: { ...v, dateFrom: "", dateTo: "" } });
-  }
-  if (v.createdDate) chips.push({ key: "created-date", label: `Created on ${v.createdDate}`, clear: { ...v, createdDate: "" } });
-  if (v.overdueOnly) chips.push({ key: "overdueOnly", label: "Overdue only", clear: { ...v, overdueOnly: false } });
-  if (v.unassignedOnly) chips.push({ key: "unassignedOnly", label: "Unassigned only", clear: { ...v, unassignedOnly: false } });
-  return chips;
+/** How many filters (search aside) differ from the defaults. */
+function activeFilterCount(v: LeadFilterState): number {
+  return (Object.keys(DEFAULT_FILTERS) as (keyof LeadFilterState)[]).filter((k) => {
+    if (k === "search") return false;
+    const cur = v[k];
+    return Array.isArray(cur) ? cur.length > 0 : cur !== DEFAULT_FILTERS[k];
+  }).length;
 }
 
-function SheetSelect({
+export function FilterSelect({
   label,
   value,
   onChange,
@@ -121,31 +81,68 @@ function SheetSelect({
 }) {
   const active = value !== "all";
   return (
-    <div className="grid gap-1.5">
-      <label className="text-sm font-medium">{label}</label>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className={cn("w-full", active && "border-brand text-brand")}>
-          <SelectValue placeholder={allLabel} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">{allLabel}</SelectItem>
-          {extra?.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label={label}
+        className={cn(
+          "h-9 w-auto max-w-[14rem] shrink-0 gap-2 rounded-full",
+          active && "border-brand bg-brand/10 text-brand",
+        )}
+      >
+        <SelectValue placeholder={allLabel} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">{allLabel}</SelectItem>
+        {extra?.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
-function SheetToggle({
+export function FilterDate({
+  label,
+  value,
+  onChange,
+  min,
+  max,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  min?: string;
+  max?: string;
+}) {
+  return (
+    <label
+      className={cn(
+        "flex h-9 shrink-0 items-center gap-2 rounded-full border pr-1 pl-3 text-sm whitespace-nowrap",
+        value ? "border-brand bg-brand/10 text-brand" : "text-muted-foreground",
+      )}
+    >
+      {label}
+      <input
+        type="date"
+        aria-label={label}
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="text-foreground h-7 rounded-full bg-transparent px-1 text-sm outline-none"
+      />
+    </label>
+  );
+}
+
+function FilterToggle({
   active,
   onClick,
   children,
@@ -157,11 +154,12 @@ function SheetToggle({
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "h-9 cursor-pointer rounded-lg border px-3 text-sm font-medium transition-colors",
+        "h-9 shrink-0 cursor-pointer rounded-full border px-3 text-sm font-medium whitespace-nowrap transition-colors",
         active
-          ? "border-brand bg-brand-fixed-dim/20 text-brand-container"
+          ? "border-brand bg-brand/10 text-brand"
           : "bg-background text-muted-foreground hover:bg-accent",
       )}
     >
@@ -170,157 +168,114 @@ function SheetToggle({
   );
 }
 
-export function LeadFilters({ value, onChange, options, showScopeToggles = true }: Props) {
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<LeadFilterState>(value);
-
-  const chips = activeChips(value, options);
-  const activeCount = chips.length;
-
-  const setDraftField = <K extends keyof LeadFilterState>(key: K, v: LeadFilterState[K]) =>
-    setDraft((d) => ({ ...d, [key]: v }));
-
-  function openSheet(next: boolean) {
-    if (next) setDraft(value);
-    setOpen(next);
-  }
-  function apply() {
-    onChange(draft);
-    setOpen(false);
-  }
-  function resetDraft() {
-    setDraft({ ...DEFAULT_FILTERS, search: draft.search });
-  }
+/**
+ * Search and the date filters on top, every other filter below. Both rows
+ * wrap onto more lines, so nothing scrolls sideways.
+ */
+export function LeadFilters({
+  value,
+  onChange,
+  options,
+  sort,
+  onCourseSearch,
+  coursesLoading,
+  courseLabels,
+  extra,
+}: Props) {
+  const set = <K extends keyof LeadFilterState>(key: K, v: LeadFilterState[K]) =>
+    onChange({ ...value, [key]: v });
+  const activeCount = activeFilterCount(value);
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[16rem] flex-1">
+        <div className="relative min-w-64 flex-1">
           <Search className="text-muted-foreground absolute top-2.5 left-3 size-4" />
           <Input
-            placeholder="Search by name, phone, email, or lead ID"
-            className="rounded-full pl-9"
+            placeholder="Search by name, phone or email"
+            className="pl-9"
             value={value.search}
-            onChange={(e) => onChange({ ...value, search: e.target.value })}
+            onChange={(e) => set("search", e.target.value)}
           />
         </div>
-
-        <Button variant="outline" onClick={() => openSheet(true)}>
-          <SlidersHorizontal /> Advanced Filters
-          {activeCount > 0 && (
-            <span className="bg-brand text-brand-foreground ml-1 inline-flex size-5 items-center justify-center rounded-full text-[11px] font-bold">
-              {activeCount}
-            </span>
-          )}
-        </Button>
-
+        <FilterDate label="Created on" value={value.createdDate} onChange={(v) => set("createdDate", v)} />
+        <FilterDate label="From" value={value.dateFrom} max={value.dateTo || undefined} onChange={(v) => set("dateFrom", v)} />
+        <FilterDate label="To" value={value.dateTo} min={value.dateFrom || undefined} onChange={(v) => set("dateTo", v)} />
+        {sort}
       </div>
 
-      {chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          {chips.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              onClick={() => onChange(c.clear)}
-              className="border-brand/30 bg-brand-fixed-dim/15 text-brand-container hover:bg-brand-fixed-dim/25 inline-flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-2.5 text-xs font-medium transition-colors"
+      <div className="flex flex-wrap items-center gap-2">
+        <MultiFilterSelect label="Status" values={value.status} onChange={(v) => set("status", v)} allLabel="All statuses" options={options.statuses} blank />
+        <MultiFilterSelect label="Enrollment" values={value.enrollment} onChange={(v) => set("enrollment", v)} allLabel="All enrollments" options={ENROLLMENT_STATUSES} />
+        <MultiFilterSelect label="Origin" values={value.origin} onChange={(v) => set("origin", v)} allLabel="All origins" options={ORIGIN_OPTIONS} />
+        <MultiFilterSelect label="Source" values={value.source} onChange={(v) => set("source", v)} allLabel="All sources" options={options.sources} blank />
+        <MultiFilterSelect
+          label="Course"
+          values={value.course}
+          onChange={(v) => set("course", v)}
+          allLabel="All courses"
+          options={options.courseHits ?? options.courses}
+          blank
+          onSearchChange={onCourseSearch}
+          loading={coursesLoading}
+          selectedLabels={courseLabels}
+        />
+        <MultiFilterSelect
+          label="Assigned to"
+          values={value.assignedTo}
+          onChange={(v) => set("assignedTo", v)}
+          allLabel="All counselors"
+          options={options.counselors}
+          blank
+        />
+        <MultiFilterSelect label="Priority" values={value.priority} onChange={(v) => set("priority", v)} allLabel="All priorities" options={options.priorities} blank />
+        <FilterToggle active={value.overdueOnly} onClick={() => set("overdueOnly", !value.overdueOnly)}>
+          Overdue
+        </FilterToggle>
+        <span className="bg-border mx-1 hidden h-5 w-px sm:block" aria-hidden />
+        <div role="group" aria-label="Joins as" className="flex flex-wrap items-center gap-2">
+          {JOIN_TYPES.map((j) => (
+            <FilterToggle
+              key={j.value}
+              active={value.joinType.includes(j.value)}
+              onClick={() => {
+                const on = value.joinType.includes(j.value);
+                const joinType = on ? value.joinType.filter((x) => x !== j.value) : [...value.joinType, j.value];
+                // A partner is only for OTJ leads.
+                onChange({ ...value, joinType, otjPartner: joinType.includes("otj") ? value.otjPartner : "all" });
+              }}
             >
-              {c.label}
-              <X className="size-3.5" />
-            </button>
+              {j.label}
+            </FilterToggle>
           ))}
+        </div>
+        {!!options.otjPartners?.length && (
+          <FilterSelect
+            label="OTJ partner"
+            value={value.otjPartner}
+            onChange={(v) =>
+              onChange({
+                ...value,
+                otjPartner: v,
+                joinType: v === "all" || value.joinType.includes("otj") ? value.joinType : [...value.joinType, "otj"],
+              })
+            }
+            allLabel="All partners"
+            options={options.otjPartners}
+          />
+        )}
+        {extra}
+        {activeCount > 0 && (
           <Button
             variant="ghost"
             size="sm"
-            className="text-muted-foreground h-7"
+            className="text-muted-foreground h-9 shrink-0 rounded-full"
             onClick={() => onChange({ ...DEFAULT_FILTERS, search: value.search })}
           >
-            Clear all
+            <X /> Clear ({activeCount})
           </Button>
-        </div>
-      )}
-
-      <Sheet open={open} onOpenChange={openSheet}>
-        <SheetContent side="right" className="sm:max-w-md">
-          <SheetHeader>
-            <SheetTitle>Advanced filters</SheetTitle>
-            <SheetDescription>Refine the lead list, then apply.</SheetDescription>
-          </SheetHeader>
-
-          <SheetBody className="space-y-4">
-            <SheetSelect label="Status" value={draft.status} onChange={(v) => setDraftField("status", v)} allLabel="All Statuses" options={options.statuses} />
-            <SheetSelect label="Source" value={draft.source} onChange={(v) => setDraftField("source", v)} allLabel="All Sources" options={options.sources} />
-            <SheetSelect label="Lead type" value={draft.type} onChange={(v) => setDraftField("type", v)} allLabel="All Lead Types" options={options.types} />
-            <SheetSelect label="Course" value={draft.course} onChange={(v) => setDraftField("course", v)} allLabel="All Courses" options={options.courses} />
-            <SheetSelect
-              label="Assigned to"
-              value={draft.assignedTo}
-              onChange={(v) => setDraftField("assignedTo", v)}
-              allLabel="All Counselors"
-              options={options.counselors}
-              extra={showScopeToggles ? [{ value: "unassigned", label: "Unassigned" }] : undefined}
-            />
-            <SheetSelect label="Priority" value={draft.priority} onChange={(v) => setDraftField("priority", v)} allLabel="All Priorities" options={options.priorities} />
-
-            <div className="grid gap-1.5">
-              <label className="text-sm font-medium">Created on</label>
-              <Input
-                type="date"
-                aria-label="Created on"
-                value={draft.createdDate}
-                onChange={(e) => setDraftField("createdDate", e.target.value)}
-              />
-            </div>
-
-            <div className="grid gap-1.5">
-              <label className="text-sm font-medium">Created between</label>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="date"
-                  aria-label="Created from"
-                  max={draft.dateTo || undefined}
-                  value={draft.dateFrom}
-                  onChange={(e) => setDraftField("dateFrom", e.target.value)}
-                />
-                <span className="text-muted-foreground text-sm">to</span>
-                <Input
-                  type="date"
-                  aria-label="Created to"
-                  min={draft.dateFrom || undefined}
-                  value={draft.dateTo}
-                  onChange={(e) => setDraftField("dateTo", e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="grid gap-1.5">
-              <label className="text-sm font-medium">Quick toggles</label>
-              <div className="flex flex-wrap gap-2">
-                <SheetToggle active={draft.overdueOnly} onClick={() => setDraftField("overdueOnly", !draft.overdueOnly)}>
-                  Overdue only
-                </SheetToggle>
-                {showScopeToggles && (
-                  <SheetToggle active={draft.unassignedOnly} onClick={() => setDraftField("unassignedOnly", !draft.unassignedOnly)}>
-                    Unassigned only
-                  </SheetToggle>
-                )}
-              </div>
-            </div>
-          </SheetBody>
-
-          <SheetFooter>
-            <Button variant="ghost" className="mr-auto" onClick={resetDraft}>
-              <RotateCcw /> Reset
-            </Button>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button variant="brand" onClick={apply}>
-              Apply{activeChips(draft, options).length > 0 ? ` (${activeChips(draft, options).length})` : ""}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+        )}
+      </div>
     </div>
   );
 }

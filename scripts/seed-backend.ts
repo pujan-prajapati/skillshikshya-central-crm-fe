@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
+zzz
 function loadEnv() {
   const envPath = path.resolve(__dirname, "..", ".env");
   if (fs.existsSync(envPath)) {
@@ -29,13 +29,6 @@ const API_BASE = `${API_URL}/api`;
 
 const SEED_EMAIL = process.env.SEED_EMAIL || "admin@example.com";
 const SEED_PASSWORD = process.env.SEED_PASSWORD || "admin123";
-
-interface LeadType {
-  name: string;
-  code?: string;
-  sort_order?: number;
-  is_active?: boolean;
-}
 
 interface LeadSource {
   name: string;
@@ -76,28 +69,13 @@ interface Course {
   remarks?: string | null;
 }
 
-interface Branch {
-  name: string;
-  code: string;
-  address?: string | null;
-  phone?: string | null;
-  email?: string | null;
-  is_active?: boolean;
-}
-
 interface Batch {
   name: string;
   description?: string | null;
+  start_time: string;
+  end_time: string;
   is_active?: boolean;
-  branch?: number | null;
 }
-
-const LEAD_TYPES: LeadType[] = [
-  { name: "Course Inquiry", code: "course_inquiry", sort_order: 1, is_active: true },
-  { name: "Master Class Inquiry", code: "master_class_inquiry", sort_order: 2, is_active: true },
-  { name: "General Inquiry", code: "general_inquiry", sort_order: 3, is_active: true },
-  { name: "Corporate Inquiry", code: "corporate_inquiry", sort_order: 4, is_active: true },
-];
 
 const LEAD_SOURCES: LeadSource[] = [
   { name: "Website", description: "Website form submission", is_active: true },
@@ -183,18 +161,10 @@ const COURSES: Course[] = [
   { course_type: "job_ready_program", name: "UI UX Design Diploma Course (JRP)", full_amount: "72000.00", one_time_payment_discount: "12000.00", syllabus: null, remarks: "" },
 ];
 
-const BRANCHES: Branch[] = [
-  { name: "Kathmandu Main", code: "KTM-MAIN", address: "Sankhamul, Kathmandu", phone: "01-XXXXXXX", email: "ktm@skillshikshya.com", is_active: true },
-  { name: "Lalitpur", code: "LTP", address: "Lagankhel, Lalitpur", phone: "01-XXXXXXX", email: "ltp@skillshikshya.com", is_active: true },
-  { name: "Bhaktapur", code: "BKT", address: "Suryabinayak, Bhaktapur", phone: "01-XXXXXXX", email: "bkt@skillshikshya.com", is_active: true },
-];
-
 const BATCHES: Batch[] = [
-  { name: "Morning", description: "Morning time slot (6AM - 10AM)", is_active: true },
-  { name: "Day", description: "Day time slot (10AM - 4PM)", is_active: true },
-  { name: "Evening", description: "Evening time slot (4PM - 8PM)", is_active: true },
-  { name: "Weekend", description: "Weekend time slot (Saturday/Sunday)", is_active: true },
-  { name: "Flexible", description: "Flexible timing", is_active: true },
+  { name: "Morning", description: "Morning time slot (6AM - 10AM)", start_time: "06:00", end_time: "10:00", is_active: true },
+  { name: "Day", description: "Day time slot (10AM - 4PM)", start_time: "10:00", end_time: "16:00", is_active: true },
+  { name: "Evening", description: "Evening time slot (4PM - 8PM)", start_time: "16:00", end_time: "20:00", is_active: true },
 ];
 
 class SeedClient {
@@ -216,13 +186,11 @@ class SeedClient {
   private cookieHeader(): string {
     return [...this.cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
   }
-  private leadTypeIdMap: Map<string, number> = new Map();
   private sourceIdMap: Map<string, number> = new Map();
   private statusIdMap: Map<string, number> = new Map();
   private priorityIdMap: Map<string, number> = new Map();
   private campaignIdMap: Map<string, number> = new Map();
   private courseIdMap: Map<string, number> = new Map();
-  private branchIdMap: Map<string, number> = new Map();
   private batchIdMap: Map<string, number> = new Map();
 
   constructor() {
@@ -271,7 +239,7 @@ class SeedClient {
         const msg = errData?.non_field_errors?.[0] || errData?.detail || errData?.message || "Invalid credentials";
         console.error(`\n❌ Authentication failed: ${msg}`);
         console.error("\n📝 Please create a superuser first using Django's management command:");
-        console.error(`   docker compose exec backend python manage.py createsuperuser`);
+        console.error("   From the backend directory, run docker compose exec web python manage.py createsuperuser");
         console.error("\n   Or if running locally:");
         console.error(`   python manage.py createsuperuser`);
         console.error(`\n   Then set SEED_EMAIL and SEED_PASSWORD in .env or environment variables.`);
@@ -303,11 +271,6 @@ class SeedClient {
       }
     }
     return idMap;
-  }
-
-  async seedLeadTypes() {
-    console.log("\n📋 Seeding Lead Types...");
-    this.leadTypeIdMap = await this.getOrCreate("/lead-types/", LEAD_TYPES, "name");
   }
 
   async seedLeadSources() {
@@ -371,29 +334,9 @@ class SeedClient {
     }
   }
 
-  async seedBranches() {
-    console.log("\n📋 Seeding Branches...");
-    for (const branch of BRANCHES) {
-      const key = branch.name;
-      try {
-        const listResponse = await this.client.get(`/branches/?search=${encodeURIComponent(key)}`);
-        const existing = listResponse.data.results.find((r: any) => r.name === key);
-        if (existing) {
-          this.branchIdMap.set(key, existing.id);
-          console.log(`  ↳ "${key}" already exists (id: ${existing.id})`);
-        } else {
-          const createResponse = await this.client.post("/branches/", branch);
-          this.branchIdMap.set(key, createResponse.data.id);
-          console.log(`  ✅ Created "${key}" (id: ${createResponse.data.id})`);
-        }
-      } catch (error: any) {
-        console.error(`  ❌ Failed to create branch "${key}":`, error.response?.data || error.message);
-      }
-    }
-  }
-
   async seedBatches() {
     console.log("\n📋 Seeding Batches (Time Slots)...");
+    console.log("   Skipping Weekend and Flexible because no shift hours are defined.");
     for (const batch of BATCHES) {
       const key = batch.name;
       try {
@@ -419,24 +362,20 @@ class SeedClient {
 
     await this.authenticate();
 
-    await this.seedLeadTypes();
     await this.seedLeadSources();
     await this.seedLeadStatuses();
     await this.seedLeadPriorities();
     await this.seedCampaigns();
     await this.seedCourses();
-    await this.seedBranches();
     await this.seedBatches();
 
     console.log("\n✨ Seeding complete!");
     console.log("\n📊 Summary:");
-    console.log(`   Lead Types: ${this.leadTypeIdMap.size}`);
     console.log(`   Lead Sources: ${this.sourceIdMap.size}`);
     console.log(`   Lead Statuses: ${this.statusIdMap.size}`);
     console.log(`   Lead Priorities: ${this.priorityIdMap.size}`);
     console.log(`   Campaigns: ${this.campaignIdMap.size}`);
     console.log(`   Courses: ${this.courseIdMap.size}`);
-    console.log(`   Branches: ${this.branchIdMap.size}`);
     console.log(`   Batches: ${this.batchIdMap.size}`);
   }
 }

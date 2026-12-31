@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Download, MoreHorizontal, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,16 +34,32 @@ import { useAuth } from "@/context/auth";
 import { useGroups } from "@/hooks/use-groups";
 import { useDeleteUser, useUsers } from "@/hooks/use-users";
 import { apiErrorMessage } from "@/lib/api";
+import { minutesText } from "@/lib/call-minutes";
+import { formatPhone } from "@/lib/leads-format";
 import { usersService } from "@/services/users.service";
 import type { User } from "@/types";
-import { CallMinutesDialog } from "./call-minutes-dialog";
+import { AddMinutesDialog } from "./call-minutes-dialog";
+import { ChangeEmailDialog, PendingEmailChanges } from "./email-change";
 import { UserFormDialog } from "./user-form-dialog";
 
 const PAGE_SIZE = 20;
 
 export default function UsersPage() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, hasPerm } = useAuth();
   const isStaff = !!currentUser?.is_staff;
+  const isAdmin = isStaff || !!currentUser?.is_superuser;
+  // Changing a sign-in email: administrators do it, others with user rights ask for it.
+  const canChangeUsers = isAdmin || hasPerm("account.change_user");
+  const [changingEmail, setChangingEmail] = useState<User | null>(null);
+
+  async function resendInvite(u: User) {
+    try {
+      const res = await usersService.resendInvite(u.id);
+      toast.success(res.detail);
+    } catch (e) {
+      toast.error(apiErrorMessage(e, "Couldn't send the invite."));
+    }
+  }
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -51,6 +68,7 @@ export default function UsersPage() {
   const [editing, setEditing] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
   const [minutesUser, setMinutesUser] = useState<User | null>(null);
+  const navigate = useNavigate();
 
   // Debounce the search box, then let the backend do the filtering (?search=).
   useEffect(() => {
@@ -89,50 +107,51 @@ export default function UsersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-headline text-3xl font-semibold tracking-tight">Users</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
+          <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Users</h1>
+          <p className="font-general-sans mt-1 leading-5 text-[#4a5565]">
             {data ? `${data.count} team member${data.count === 1 ? "" : "s"}` : "Team members"}{" "}
             actively managing your CRM.
           </p>
         </div>
         <div className="flex items-center gap-2">
           {isStaff && (
-            <Button variant="outline" onClick={handleExport} disabled={exporting}>
-              <Download /> {exporting ? "Exporting…" : "Export CSV"}
+            <Button loading={exporting} variant="outline" onClick={handleExport} disabled={exporting}>
+              <Download /> Export CSV
             </Button>
           )}
           {isStaff && (
-            <Button
+            <Button aria-keyshortcuts="N"
               variant="brand"
               onClick={() => {
                 setEditing(null);
                 setFormOpen(true);
               }}
             >
-              <Plus /> Add New User
+              <Plus /> Add new user
             </Button>
           )}
         </div>
       </div>
 
+      {canChangeUsers && <PendingEmailChanges canDecide={isAdmin} />}
+
       <div className="relative max-w-sm">
         <Search className="text-muted-foreground absolute top-2.5 left-3 size-4" />
         <Input
           placeholder="Search name, email, phone..."
-          className="rounded-full pl-9"
+          className="pl-9"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
 
-      <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_3px_0_rgba(0,0,0,0.05),0_1px_2px_-1px_rgba(0,0,0,0.05)]">
+      <div className="bg-card overflow-hidden rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Designation</TableHead>
               <TableHead>Role</TableHead>
-              <TableHead>Branch</TableHead>
               <TableHead>Phone</TableHead>
               <TableHead>Shift</TableHead>
               <TableHead>Call target</TableHead>
@@ -145,14 +164,14 @@ export default function UsersPage() {
             {isLoading &&
               Array.from({ length: 5 }).map((_, i) => (
                 <TableRow key={i}>
-                  <TableCell colSpan={10}>
+                  <TableCell colSpan={9}>
                     <Skeleton className="h-6 w-full" />
                   </TableCell>
                 </TableRow>
               ))}
             {!isLoading && rows.length === 0 && (
               <TableRow>
-                <TableCell colSpan={10} className="text-muted-foreground py-10 text-center">
+                <TableCell colSpan={9} className="text-muted-foreground py-10 text-center">
                   No users found.
                 </TableCell>
               </TableRow>
@@ -170,30 +189,27 @@ export default function UsersPage() {
                         .toUpperCase()}
                     </span>
                     <div className="leading-tight">
-                      <p className="font-semibold">
-                        {u.name}
-                        {u.is_staff && (
-                          <Badge variant="secondary" className="ml-2">
-                            Admin
-                          </Badge>
-                        )}
-                      </p>
+                      <p className="font-semibold">{u.name}</p>
                       <p className="text-muted-foreground text-xs">{u.email}</p>
                     </div>
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground">{u.designation || "—"}</TableCell>
                 <TableCell>
-                  {u.groups?.[0] != null ? (
-                    <Badge variant="secondary">
-                      {groupName.get(u.groups[0]) ?? `Role #${u.groups[0]}`}
-                    </Badge>
+                  {u.is_staff || u.is_superuser || (u.groups?.length ?? 0) > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {(u.is_staff || u.is_superuser) && <Badge variant="brand">Admin</Badge>}
+                      {u.groups?.map((g) => (
+                        <Badge key={g} variant="secondary">
+                          {groupName.get(g) ?? `Role #${g}`}
+                        </Badge>
+                      ))}
+                    </div>
                   ) : (
                     "—"
                   )}
                 </TableCell>
-                <TableCell className="text-muted-foreground">{u.branch_name || "—"}</TableCell>
-                <TableCell className="text-muted-foreground">{u.phone || "—"}</TableCell>
+                <TableCell className="text-muted-foreground">{u.phone ? formatPhone(u.phone) : "—"}</TableCell>
                 <TableCell className="text-muted-foreground">
                   {u.shift_start && u.shift_end
                     ? `${u.shift_start.slice(0, 5)}–${u.shift_end.slice(0, 5)}`
@@ -206,17 +222,23 @@ export default function UsersPage() {
                   {isStaff ? (
                     <button
                       type="button"
-                      className="hover:text-brand font-semibold"
+                      className="hover:text-brand font-semibold whitespace-nowrap tabular-nums"
                       onClick={() => setMinutesUser(u)}
                     >
-                      {u.call_minutes_balance ?? "—"}
+                      {minutesText(u.call_seconds_balance)}
                     </button>
                   ) : (
-                    <span className="text-muted-foreground">{u.call_minutes_balance ?? "—"}</span>
+                    <span className="text-muted-foreground whitespace-nowrap tabular-nums">
+                      {minutesText(u.call_seconds_balance)}
+                    </span>
                   )}
                 </TableCell>
                 <TableCell>
-                  {u.is_active ? (
+                  {u.is_active && u.email_verified === false ? (
+                    <Badge variant="warning" className="text-[11px] font-bold uppercase">
+                      Invited
+                    </Badge>
+                  ) : u.is_active ? (
                     <Badge variant="brand" className="text-[11px] font-bold uppercase">
                       Active
                     </Badge>
@@ -227,7 +249,7 @@ export default function UsersPage() {
                   )}
                 </TableCell>
                 <TableCell>
-                  {(isStaff || currentUser?.id === u.id) && (
+                  {(isStaff || canChangeUsers || currentUser?.id === u.id) && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon" className="rounded-full">
@@ -243,9 +265,18 @@ export default function UsersPage() {
                         >
                           Edit
                         </DropdownMenuItem>
+                        {canChangeUsers && (!u.is_superuser || currentUser?.is_superuser) && (
+                          <DropdownMenuItem onSelect={() => setChangingEmail(u)}>Change email</DropdownMenuItem>
+                        )}
+                        {u.email_verified === false && (
+                          <DropdownMenuItem onSelect={() => void resendInvite(u)}>Resend invite</DropdownMenuItem>
+                        )}
                         {isStaff && (
-                          <DropdownMenuItem onSelect={() => setMinutesUser(u)}>
-                            Call minutes
+                          <DropdownMenuItem onSelect={() => setMinutesUser(u)}>Add call minutes</DropdownMenuItem>
+                        )}
+                        {isStaff && (
+                          <DropdownMenuItem onSelect={() => navigate(`/call-minutes?user=${u.id}`)}>
+                            Call minutes history
                           </DropdownMenuItem>
                         )}
                         {isStaff && u.id !== currentUser?.id && (
@@ -268,7 +299,7 @@ export default function UsersPage() {
               Showing {rows.length} of {data.count} members
             </span>
             <div className="flex items-center gap-2">
-              <Button
+              <Button aria-keyshortcuts="[" aria-label="Previous page"
                 variant="ghost"
                 size="icon"
                 disabled={page <= 1}
@@ -276,7 +307,7 @@ export default function UsersPage() {
               >
                 <ChevronLeft />
               </Button>
-              <Button
+              <Button aria-keyshortcuts="]" aria-label="Next page"
                 variant="ghost"
                 size="icon"
                 disabled={page >= totalPages}
@@ -291,7 +322,20 @@ export default function UsersPage() {
 
       <UserFormDialog open={formOpen} onOpenChange={setFormOpen} user={editing} />
 
-      <CallMinutesDialog user={minutesUser} open={minutesUser != null} onOpenChange={(o) => !o && setMinutesUser(null)} />
+      <ChangeEmailDialog user={changingEmail} isAdmin={isAdmin} onClose={() => setChangingEmail(null)} />
+
+      <AddMinutesDialog
+        user={
+          minutesUser && {
+            id: minutesUser.id,
+            name: minutesUser.name,
+            email: minutesUser.email,
+            balanceSeconds: minutesUser.call_seconds_balance ?? 0,
+          }
+        }
+        open={minutesUser != null}
+        onOpenChange={(o) => !o && setMinutesUser(null)}
+      />
 
       <AlertDialog open={deleting != null} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>

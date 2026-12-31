@@ -1,29 +1,45 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
-type Theme = "light" | "dark";
-const KEY = "scc.theme";
+export type Theme = "light" | "dark";
 
-function readInitial(): Theme {
-  if (typeof window === "undefined") return "light";
-  const stored = window.localStorage.getItem(KEY) as Theme | null;
-  if (stored === "light" || stored === "dark") return stored;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+/** Also read by the script in index.html, so a dark page never flashes white. */
+const KEY = "theme";
+const listeners = new Set<() => void>();
+
+function stored(): Theme {
+  try {
+    return window.localStorage.getItem(KEY) === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
 }
 
-/**
- * Light/dark theme toggle. Applies the `.dark` class to <html> (the Tailwind
- * v4 `dark` custom-variant hook) and persists the choice.
- */
-export function useTheme() {
-  const [theme, setTheme] = useState<Theme>(readInitial);
+let current: Theme = typeof window === "undefined" ? "light" : stored();
 
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle("dark", theme === "dark");
+/** Puts the `.dark` class on <html> (Tailwind's `dark` variant and the dark colors in index.css). */
+export function applyTheme(theme: Theme = current) {
+  current = theme;
+  document.documentElement.classList.toggle("dark", theme === "dark");
+}
+
+function setTheme(theme: Theme) {
+  try {
     window.localStorage.setItem(KEY, theme);
-  }, [theme]);
+  } catch {
+    // storage blocked: the theme still changes until the page is reloaded
+  }
+  applyTheme(theme);
+  listeners.forEach((l) => l());
+}
 
-  const toggle = useCallback(() => setTheme((t) => (t === "dark" ? "light" : "dark")), []);
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
+/** Light or dark, kept in this browser. Light until the user picks dark. */
+export function useTheme() {
+  const theme = useSyncExternalStore(subscribe, () => current, () => "light" as Theme);
+  const toggle = useCallback(() => setTheme(current === "dark" ? "light" : "dark"), []);
   return { theme, toggle };
 }

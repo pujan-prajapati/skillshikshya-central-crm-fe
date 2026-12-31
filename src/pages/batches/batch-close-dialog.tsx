@@ -1,0 +1,211 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useQueryClient } from "@tanstack/react-query";
+import { useBatchCloseCheck, useCloseBatch } from "@/hooks/use-batches";
+import { refetchTemplatesOnError } from "@/hooks/use-certificates";
+import { formatNPR } from "@/lib/leads-format";
+import type { BatchCloseCheck, CourseBatch } from "@/types";
+import { CompleteDialog } from "./complete-dialog";
+
+function Section({
+  title,
+  done,
+  info = false,
+  state,
+  action,
+  children,
+}: {
+  title: string;
+  done: boolean;
+  /** Shown for information; never blocks the close. */
+  info?: boolean;
+  state: string;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="border-b pb-3 last:border-b-0 last:pb-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h4 className="text-sm font-medium">{title}</h4>
+          <Badge variant={done ? "secondary" : info ? "outline" : "warning"}>{state}</Badge>
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function People({ rows }: { rows: { key: string | number; enrollment: number; name: string; note: string }[] }) {
+  if (!rows.length) return null;
+  return (
+    <ul className="mt-1.5 max-h-28 space-y-1 overflow-y-auto text-xs">
+      {rows.map((r) => (
+        <li key={r.key} className="flex justify-between gap-3">
+          <Link to={`/enrollments/${r.enrollment}`} className="truncate hover:underline">
+            {r.name}
+          </Link>
+          <span className="text-muted-foreground shrink-0">{r.note}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Checklist({ check }: { check: BatchCloseCheck }) {
+  const { completing, pending, teams, owing } = check;
+
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <Section
+        title="Students"
+        done
+        state={completing.length ? `${completing.length} to complete` : "None"}
+      >
+        <People
+          rows={completing.map((s) => ({
+            key: s.enrollment,
+            enrollment: s.enrollment,
+            name: s.name,
+            note: s.status_display,
+          }))}
+        />
+      </Section>
+
+      {pending.length > 0 && (
+        <Section title="Pending" done={false} state={`${pending.length} open`}>
+          <People
+            rows={pending.map((s) => ({
+              key: s.enrollment,
+              enrollment: s.enrollment,
+              name: s.name,
+              note: s.status_display,
+            }))}
+          />
+        </Section>
+      )}
+
+      <Section
+        title="Teams licences"
+        done={!teams.length}
+        state={teams.length ? `${teams.length} still out` : "Done"}
+        action={
+          teams.length ? (
+            <Button size="sm" variant="ghost" asChild>
+              <Link to="/teams">Open Teams</Link>
+            </Button>
+          ) : undefined
+        }
+      >
+        <People
+          rows={teams.map((t) => ({
+            key: t.licence,
+            enrollment: t.enrollment,
+            name: t.name,
+            note: t.account,
+          }))}
+        />
+      </Section>
+
+      {owing && (
+      <Section
+        title="Dues"
+        done={!owing.count}
+        info
+        state={
+          owing.count
+            ? `${formatNPR(Number(owing.total))} · ${owing.count} ${owing.count === 1 ? "student" : "students"}`
+            : "Nothing due"
+        }
+      >
+        <People
+          rows={owing.people.map((p) => ({
+            key: p.enrollment,
+            enrollment: p.enrollment,
+            name: p.name,
+            note: formatNPR(Number(p.owed)),
+          }))}
+        />
+      </Section>
+      )}
+
+    </div>
+  );
+}
+
+/**
+ * Close a batch: the checklist and a reason. Open items need Close anyway.
+ * Save only gives the certificates; Save and send emails them too.
+ */
+export function BatchCloseDialog({
+  batch,
+  open,
+  onClose,
+  title = "Close batch",
+}: {
+  batch: CourseBatch;
+  open: boolean;
+  onClose: () => void;
+  /** Closing marks the students completed and gives them certificates: "Mark batch complete". */
+  title?: string;
+}) {
+  const check = useBatchCloseCheck(batch.id, open);
+  const close = useCloseBatch();
+  const qc = useQueryClient();
+  const [closeAnyway, setCloseAnyway] = useState(false);
+  const ready = check.data?.ready ?? false;
+
+  useEffect(() => {
+    if (open) setCloseAnyway(false);
+  }, [open]);
+
+  return (
+    <CompleteDialog
+      open={open}
+      onClose={onClose}
+      title={title}
+      description={batch.name}
+      courseId={batch.course}
+      pending={close.isPending}
+      confirmDisabled={!check.data || check.isFetching || (!ready && !closeAnyway)}
+      onConfirm={(reason, send, extras) =>
+        close.mutate(
+          { id: batch.id, reason, closeAnyway: !ready && closeAnyway, send, extras },
+          {
+            onSuccess: onClose,
+            onError: (e) => {
+              void check.refetch();
+              refetchTemplatesOnError(qc, e);
+            },
+          },
+        )
+      }
+    >
+      {check.data ? (
+        <>
+          <Checklist check={check.data} />
+          {!ready && (
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="close-anyway"
+                checked={closeAnyway}
+                onCheckedChange={(on) => setCloseAnyway(on === true)}
+              />
+              <Label htmlFor="close-anyway" className="font-normal">
+                Close anyway
+              </Label>
+            </div>
+          )}
+        </>
+      ) : (
+        <Skeleton className="h-48 w-full rounded-lg" />
+      )}
+    </CompleteDialog>
+  );
+}

@@ -1,9 +1,11 @@
-import { ArrowLeft, Plus } from "lucide-react";
+import { ArrowLeft, ChevronDown, Plus } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import { apiErrorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Combobox } from "@/components/ui/combobox";
 import {
   Dialog,
@@ -16,6 +18,7 @@ import {
 import { MultiCombobox } from "@/components/ui/multi-combobox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -24,108 +27,82 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useDataSource } from "@/context/data-source";
-import { buildCustomDataPayload, uiLeadTypeToApi } from "@/data/lead-adapters";
-import {
-  CAMPAIGNS,
-  COURSE_CATALOG,
-  COUNSELORS,
-  EDUCATION_LEVELS,
-  LEAD_PRIORITIES,
-  LEAD_SOURCES,
-  LEAD_STATUSES,
-  LEAD_TYPES,
-  LEARNING_MODES,
-  SHIFTS,
-} from "@/data/lead-lookups";
-import { useBranches } from "@/hooks/use-branches";
+import { LeadPresence } from "@/components/live/presence";
+import { Segmented } from "@/components/segmented";
+import { useRole } from "@/context/role";
+import { JOIN_LABEL, JOIN_TYPES } from "@/lib/join-type";
+import { otjBatchesService } from "@/services/otj.service";
+import { useShowLead } from "@/lib/live/presence";
+import { EDUCATION_LEVELS, LEARNING_MODES, SHIFTS } from "@/data/lead-lookups";
 import { useCourses } from "@/hooks/use-courses";
 import { useCities, useProvinces } from "@/hooks/use-locations";
 import {
   campaignHooks,
   sourceHooks,
-  typeHooks,
   useCampaigns,
   useLeadPriorities,
   useLeadSources,
   useLeadStatuses,
-  useLeadTypes,
 } from "@/hooks/use-lead-config";
-import { useCreateLead, useLead, useUpdateLead } from "@/hooks/use-leads";
+import { useCreateLead, useLead, usePhoneMatch, useUpdateLead } from "@/hooks/use-leads";
 import { useCounselors } from "@/hooks/use-users";
 import { leadsService } from "@/services/leads.service";
-import { BranchDialog } from "@/pages/branches/branch-dialog";
-import type { ApiBranch, ApiLeadPayload } from "@/types/leads-api";
-import type { EducationLevel, LeadCustomData, LeadTypeCode, LearningMode, Shift } from "@/types/leads";
+import { blockNonPhoneInput, cleanPhoneInput } from "@/lib/phone";
+import { phoneMatchOf } from "@/lib/phone-match";
+import { cn } from "@/lib/utils";
+import { physicalCounsellingService } from "@/services/physical-counselling.service";
+import { PhysicalCounsellingDialog } from "@/pages/physical-counselling/counselling-dialog";
+import type { ApiPhoneMatch } from "@/types/leads-api";
+import type { CounsellingRemarksBody, CounsellingSession } from "@/types/physical-counselling";
+import { ExistingLeadButtons, PhoneMatchBox, useExistingLead } from "./components/phone-match";
+import {
+  EMPTY_LEAD_FORM as EMPTY,
+  hasContact,
+  leadPayloadOf,
+  type LeadFormState as FormState,
+  type NewLeadState,
+} from "./lead-form-state";
 
 interface Option {
   value: string;
   label: string;
 }
 
-interface FormState {
-  full_name: string;
-  phone: string;
-  secondary_phone: string;
-  email: string;
-  address: string;
-  notes: string;
-  expected_revenue: string;
-  /** Mock: a LeadTypeCode; API: the numeric lead-type id as a string. */
-  lead_type: string;
-  source: string;
-  campaign: string;
-  status: string;
-  priority: string;
-  assigned_counselor: string;
-  primary_course: string;
-  additional_courses: string[];
-  branch: string;
-  province: string;
-  city: string;
-  landmark: string;
-  heard_from: string;
-  cd_learning_mode: string;
-  cd_shift: string;
-  cd_has_laptop: string;
-  cd_education: string;
-  cd_institution: string;
-}
-
-const EMPTY: FormState = {
-  full_name: "",
-  phone: "",
-  secondary_phone: "",
-  email: "",
-  address: "",
-  notes: "",
-  expected_revenue: "",
-  lead_type: "",
-  source: "",
-  campaign: "",
-  status: "",
-  priority: "",
-  assigned_counselor: "",
-  primary_course: "",
-  additional_courses: [],
-  branch: "",
-  province: "",
-  city: "",
-  landmark: "",
-  heard_from: "",
-  cd_learning_mode: "",
-  cd_shift: "",
-  cd_has_laptop: "",
-  cd_education: "",
-  cd_institution: "",
-};
-
-function Field({ label, required, helper, children }: { label: string; required?: boolean; helper?: string; children: React.ReactNode }) {
+/**
+ * One labelled form field.
+ *
+ * Almost everything on a lead may be left empty, so the label says "Optional"
+ * unless the field is `required` or carries its own `tag` (the name / username
+ * / phone trio, where one of the three is needed).
+ */
+function Field({
+  label,
+  required,
+  tag,
+  optional = true,
+  helper,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  /** Replaces the "Optional" tag — e.g. "One of these three". */
+  tag?: string;
+  /** false hides the tag for a field that is neither required nor plainly optional. */
+  optional?: boolean;
+  helper?: string;
+  children: React.ReactNode;
+}) {
+  const note = required ? null : (tag ?? (optional ? "Optional" : null));
   return (
     <div className="grid gap-1.5">
-      <Label>
+      <Label className="gap-1.5">
         {label}
         {required && <span className="text-destructive ml-0.5">*</span>}
+        {note && (
+          <span className="text-muted-foreground text-[11px] font-normal tracking-normal">
+            {note}
+          </span>
+        )}
       </Label>
       {children}
       {helper && <p className="text-muted-foreground text-xs">{helper}</p>}
@@ -133,16 +110,63 @@ function Field({ label, required, helper, children }: { label: string; required?
   );
 }
 
-function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+type SectionKey = "basic" | "course" | "classification" | "address" | "details" | "notes";
+const SECTION_KEYS: SectionKey[] = ["basic", "course", "classification", "address", "details", "notes"];
+
+/** A form section that opens and closes; closed, it shows what is filled in. */
+function Section({
+  title,
+  summary,
+  open,
+  onToggle,
+  single,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  open: boolean;
+  onToggle: () => void;
+  /** One column instead of two. */
+  single?: boolean;
+  children: React.ReactNode;
+}) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">{title}</CardTitle>
-        {description && <p className="text-muted-foreground text-sm">{description}</p>}
-      </CardHeader>
-      <CardContent className="grid gap-4 sm:grid-cols-2">{children}</CardContent>
+    <Card className="gap-0 py-0">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left"
+      >
+        <span className="min-w-0">
+          <span className="block text-base font-semibold">{title}</span>
+          {!open && summary && <span className="text-muted-foreground block truncate text-sm">{summary}</span>}
+        </span>
+        <ChevronDown
+          className={cn("text-muted-foreground size-5 shrink-0 transition-transform", open && "rotate-180")}
+        />
+      </button>
+      {open && (
+        <CardContent
+          className={cn(
+            "animate-in fade-in-0 slide-in-from-top-2 ease-smooth grid gap-4 border-t pt-4 pb-5 duration-300",
+            !single && "sm:grid-cols-2",
+          )}
+        >
+          {children}
+        </CardContent>
+      )}
     </Card>
   );
+}
+
+/** The filled-in values, for a closed section. */
+function summaryOf(values: (string | null | undefined | false)[]): string {
+  return values.filter(Boolean).join(" · ");
+}
+
+function labelOf(options: readonly { value: string; label: string }[], value: string): string {
+  return options.find((o) => o.value === value)?.label ?? "";
 }
 
 function OptSelect({
@@ -172,7 +196,7 @@ function OptSelect({
   );
 }
 
-/** One name-only dialog reused for quick-creating lead type / source / campaign. */
+/** One name-only dialog reused for quick-creating source / campaign. */
 function QuickCreateDialog({
   open,
   title,
@@ -204,8 +228,8 @@ function QuickCreateDialog({
           <Button variant="outline" onClick={onClose} disabled={pending}>
             Cancel
           </Button>
-          <Button variant="brand" onClick={() => onSubmit(name)} disabled={pending}>
-            {pending ? "Creating…" : "Create"}
+          <Button loading={pending} variant="brand" onClick={() => onSubmit(name)} disabled={pending}>
+            Create
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -216,104 +240,95 @@ function QuickCreateDialog({
 export default function LeadFormPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { source, isMock } = useDataSource();
-  const apiEnabled = source === "api";
   const editing = !!id;
 
   const { lead: existing } = useLead(id);
+  useShowLead(editing ? id : null);
 
-  // Form state (declared early — the counselor query is scoped by the branch).
-  const [form, setForm] = useState<FormState>(EMPTY);
+  // Online counseling and the New lead dialog open this form filled in.
+  const { prefill, prefillLabels, prefillRemarks } = (useLocation().state as NewLeadState | null) ?? {};
+  const [form, setForm] = useState<FormState>(() => (editing ? EMPTY : { ...EMPTY, ...prefill }));
+  // Visited office on asks for the physical counselling remarks; they are saved
+  // once the lead is (that turns Visited office on), then "What's next?".
+  const [remarks, setRemarks] = useState<CounsellingRemarksBody | null>(editing ? null : (prefillRemarks ?? null));
+  const [askRemarks, setAskRemarks] = useState(false);
+  const [savingRemarks, setSavingRemarks] = useState(false);
+  const [counselled, setCounselled] = useState<{ session: CounsellingSession; target: number } | null>(null);
   const [seeded, setSeeded] = useState(!editing);
-  const [branchDialogOpen, setBranchDialogOpen] = useState(false);
+  // Name, username and phone are each optional, but one is needed.
+  const [missingContact, setMissingContact] = useState(false);
+  const showMissing = missingContact && !hasContact(form);
+  const [openSections, setOpenSections] = useState<Set<SectionKey>>(() => new Set(["basic"]));
+  const allOpen = openSections.size === SECTION_KEYS.length;
+  const toggleSection = (key: SectionKey) =>
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const section = (key: SectionKey) => ({ open: openSections.has(key), onToggle: () => toggleSection(key) });
 
   // Sticky labels for the searchable comboboxes, so the picked item still shows
   // in the trigger even when it falls outside the current server-search page.
   const [labels, setLabels] = useState({
-    branch: "",
     counselor: "",
-    course: "",
+    course: editing ? "" : (prefillLabels?.course ?? ""),
     campaign: "",
     province: "",
     city: "",
-    leadType: "",
-    source: "",
+    source: editing ? "" : (prefillLabels?.source ?? ""),
     status: "",
     priority: "",
   });
   // Which lookup's quick-create dialog is open (name-based lookups only).
-  const [createLookup, setCreateLookup] = useState<null | "lead_type" | "source" | "campaign">(null);
+  const [createLookup, setCreateLookup] = useState<null | "source" | "campaign">(null);
   // id → name for the additional-courses chips (survives server-search paging).
   const [courseLabels, setCourseLabels] = useState<Record<string, string>>({});
 
   // Debounced server-side search text for the large lookups (Combobox debounces).
-  const [branchSearch, setBranchSearch] = useState("");
   const [counselorSearch, setCounselorSearch] = useState("");
   const [courseSearch, setCourseSearch] = useState("");
   const [provinceSearch, setProvinceSearch] = useState("");
   const [citySearch, setCitySearch] = useState("");
 
-  const branchId = apiEnabled && form.branch ? Number(form.branch) : undefined;
-  const provinceId = apiEnabled && form.province ? Number(form.province) : undefined;
+  const provinceId = form.province ? Number(form.province) : undefined;
 
-  // Live config for dropdowns (API path); mock lookups otherwise.
-  const statusesQ = useLeadStatuses(apiEnabled);
-  const sourcesQ = useLeadSources(apiEnabled);
-  const prioritiesQ = useLeadPriorities(apiEnabled);
-  const typesQ = useLeadTypes(apiEnabled);
-  const campaignsQ = useCampaigns(apiEnabled);
-  const coursesQ = useCourses(1, 100, apiEnabled ? courseSearch : "");
-  const usersQ = useCounselors(apiEnabled ? counselorSearch : "", branchId, apiEnabled);
-  const branchesQ = useBranches(1, 100, branchSearch, apiEnabled);
-  const provincesQ = useProvinces(provinceSearch, apiEnabled);
-  const citiesQ = useCities(provinceId, citySearch, apiEnabled);
+  const statusesQ = useLeadStatuses();
+  const sourcesQ = useLeadSources();
+  const prioritiesQ = useLeadPriorities();
+  const campaignsQ = useCampaigns();
+  const coursesQ = useCourses(1, 100, courseSearch);
+  const usersQ = useCounselors(counselorSearch);
+  const provincesQ = useProvinces(provinceSearch);
+  const citiesQ = useCities(provinceId, citySearch);
 
   const opts = useMemo(() => {
-    if (apiEnabled) {
-      return {
-        sources: (sourcesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
-        statuses: (statusesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
-        priorities: (prioritiesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
-        types: (typesQ.data?.results ?? []).map((t) => ({ value: String(t.id), label: t.name })),
-        campaigns: (campaignsQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
-        courses: (coursesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
-        counselors: (usersQ.data?.results ?? []).map((u) => ({ value: String(u.id), label: u.name })),
-        branches: (branchesQ.data?.results ?? []).map((b) => ({ value: String(b.id), label: b.name })),
-        provinces: (provincesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
-        cities: (citiesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
-      };
-    }
     return {
-      sources: LEAD_SOURCES.map((s) => ({ value: s.value, label: s.label })),
-      statuses: LEAD_STATUSES.map((s) => ({ value: s.value, label: s.label })),
-      priorities: LEAD_PRIORITIES.map((p) => ({ value: p.value, label: p.label })),
-      types: LEAD_TYPES.map((t) => ({ value: t.value, label: t.label })),
-      campaigns: CAMPAIGNS.map((c) => ({ value: c.value, label: c.label })),
-      courses: COURSE_CATALOG.map((c) => ({ value: c.id, label: c.name })),
-      counselors: COUNSELORS.map((c) => ({ value: c.id, label: c.name })),
-      branches: [] as Option[],
-      provinces: [] as Option[],
-      cities: [] as Option[],
+      sources: (sourcesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
+      statuses: (statusesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
+      priorities: (prioritiesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+      campaigns: (campaignsQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
+      courses: (coursesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
+      counselors: (usersQ.data?.results ?? []).map((u) => ({ value: String(u.id), label: u.name })),
+      provinces: (provincesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+      cities: (citiesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
     };
-  }, [apiEnabled, sourcesQ.data, statusesQ.data, prioritiesQ.data, typesQ.data, campaignsQ.data, coursesQ.data, usersQ.data, branchesQ.data, provincesQ.data, citiesQ.data]);
+  }, [sourcesQ.data, statusesQ.data, prioritiesQ.data, campaignsQ.data, coursesQ.data, usersQ.data, provincesQ.data, citiesQ.data]);
 
   // The existing lead loads async on the API path — populate the form once it arrives.
   useEffect(() => {
     if (seeded || !existing) return;
     setForm({
       ...EMPTY,
-      full_name: existing.fullName,
-      phone: existing.primaryPhone,
+      full_name: existing.name,
+      username: existing.username ?? "",
+      phone: existing.primaryPhone ?? "",
       secondary_phone: existing.secondaryPhone ?? "",
       email: existing.email ?? "",
       address: existing.address ?? "",
       notes: existing.generalNotes ?? "",
       expected_revenue: existing.expectedRevenue != null ? String(existing.expectedRevenue) : "",
-      lead_type: apiEnabled
-        ? existing.leadTypeId != null
-          ? String(existing.leadTypeId)
-          : ""
-        : existing.leadType,
       source: existing.sourceId != null ? String(existing.sourceId) : "",
       campaign: existing.campaignId != null ? String(existing.campaignId) : "",
       status: existing.statusId != null ? String(existing.statusId) : "",
@@ -321,20 +336,20 @@ export default function LeadFormPage() {
       assigned_counselor: existing.assignedTo ?? "",
       primary_course: existing.primaryCourseId != null ? String(existing.primaryCourseId) : "",
       additional_courses: existing.courseInterests.filter((c) => !c.isPrimary).map((c) => c.courseId),
-      branch: existing.branchId != null ? String(existing.branchId) : "",
       province: existing.provinceId != null ? String(existing.provinceId) : "",
       city: existing.cityId != null ? String(existing.cityId) : "",
       landmark: existing.landmark ?? "",
       heard_from: existing.heardFrom ?? "",
+      visited_office: existing.visitedOffice ?? false,
       cd_learning_mode: existing.customData.preferredLearningMode ?? "",
       cd_shift: existing.customData.preferredShift ?? "",
       cd_has_laptop:
         existing.customData.hasLaptop == null ? "" : existing.customData.hasLaptop ? "yes" : "no",
       cd_education: existing.customData.educationLevel ?? "",
       cd_institution: existing.customData.institutionName ?? "",
+      join_type: existing.joinType ?? "normal",
     });
     setLabels({
-      branch: existing.branchName ?? "",
       counselor: existing.assignedToName ?? "",
       course:
         existing.courseInterests.find((c) => c.isPrimary)?.courseName ??
@@ -343,7 +358,6 @@ export default function LeadFormPage() {
       campaign: existing.campaign ?? "",
       province: existing.provinceName ?? "",
       city: existing.cityName ?? "",
-      leadType: existing.leadTypeName ?? "",
       source: existing.sourceName ?? "",
       status: existing.statusName ?? "",
       priority: existing.priorityName ?? "",
@@ -352,20 +366,11 @@ export default function LeadFormPage() {
       Object.fromEntries(existing.courseInterests.map((c) => [c.courseId, c.courseName])),
     );
     setSeeded(true);
-  }, [existing, seeded, apiEnabled]);
+  }, [existing, seeded]);
 
   const set = <K extends keyof FormState>(key: K, v: FormState[K]) => setForm((f) => ({ ...f, [key]: v }));
 
-  // Combobox pickers — capture the chosen label; changing branch resets counselor.
-  const onPickBranch = (v: string) => {
-    const changed = v !== form.branch;
-    setForm((f) => ({ ...f, branch: v, assigned_counselor: changed ? "" : f.assigned_counselor }));
-    setLabels((l) => ({
-      ...l,
-      branch: opts.branches.find((o) => o.value === v)?.label ?? l.branch,
-      counselor: changed ? "" : l.counselor,
-    }));
-  };
+  // Combobox pickers — capture the chosen label.
   const onPickCounselor = (v: string) => {
     set("assigned_counselor", v);
     setLabels((l) => ({ ...l, counselor: opts.counselors.find((o) => o.value === v)?.label ?? l.counselor }));
@@ -396,7 +401,10 @@ export default function LeadFormPage() {
     let existingNonPrimary: { id: number; course: number }[] = [];
     try {
       const res = await leadsService.courseInterests(leadApiId);
-      existingNonPrimary = res.results.filter((r) => !r.is_primary).map((r) => ({ id: r.id, course: r.course }));
+      // Enquiries without a course are left alone.
+      existingNonPrimary = res.results.flatMap((r) =>
+        !r.is_primary && r.course != null ? [{ id: r.id, course: r.course }] : [],
+      );
     } catch {
       /* best effort — leave as empty and only add */
     }
@@ -410,20 +418,13 @@ export default function LeadFormPage() {
       ),
       ...toRemove.map((r) => leadsService.removeCourseInterest(leadApiId, r.id)),
     ]);
-    const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed) {
-      toast.error(
-        `Lead saved, but ${failed} course interest${failed === 1 ? "" : "s"} could not be updated.`,
-      );
+    for (const r of results) {
+      if (r.status === "rejected") toast.error(apiErrorMessage(r.reason, "Course not updated"));
     }
   }
   const onPickCampaign = (v: string) => {
     set("campaign", v);
     setLabels((l) => ({ ...l, campaign: opts.campaigns.find((o) => o.value === v)?.label ?? l.campaign }));
-  };
-  const onPickLeadType = (v: string) => {
-    set("lead_type", v);
-    setLabels((l) => ({ ...l, leadType: opts.types.find((o) => o.value === v)?.label ?? l.leadType }));
   };
   const onPickSource = (v: string) => {
     set("source", v);
@@ -440,9 +441,8 @@ export default function LeadFormPage() {
 
   // Inline create for the name-based lookups — reuses one quick-create dialog.
   const createSource = sourceHooks.useCreate();
-  const createType = typeHooks.useCreate();
   const createCampaign = campaignHooks.useCreate();
-  const createBusy = createSource.isPending || createType.isPending || createCampaign.isPending;
+  const createBusy = createSource.isPending || createCampaign.isPending;
 
   const submitCreateLookup = (name: string) => {
     const trimmed = name.trim();
@@ -461,17 +461,6 @@ export default function LeadFormPage() {
           },
         },
       );
-    } else if (createLookup === "lead_type") {
-      createType.mutate(
-        { name: trimmed },
-        {
-          onSuccess: (t) => {
-            set("lead_type", String(t.id));
-            setLabels((l) => ({ ...l, leadType: t.name }));
-            setCreateLookup(null);
-          },
-        },
-      );
     } else if (createLookup === "campaign") {
       createCampaign.mutate(
         { name: trimmed, source: null, is_active: true },
@@ -486,16 +475,15 @@ export default function LeadFormPage() {
     }
   };
 
-  const createFooter = (kind: "lead_type" | "source" | "campaign", label: string) =>
-    apiEnabled ? (
-      <button
-        type="button"
-        onClick={() => setCreateLookup(kind)}
-        className="text-brand hover:bg-accent flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium"
-      >
-        <Plus className="size-4" /> Create {label}
-      </button>
-    ) : undefined;
+  const createFooter = (kind: "source" | "campaign", label: string) => (
+    <button
+      type="button"
+      onClick={() => setCreateLookup(kind)}
+      className="text-brand hover:bg-accent flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium"
+    >
+      <Plus className="size-4" /> Create {label}
+    </button>
+  );
   const onPickProvince = (v: string) => {
     const changed = v !== form.province;
     setForm((f) => ({ ...f, province: v, city: changed ? "" : f.city }));
@@ -509,80 +497,139 @@ export default function LeadFormPage() {
     set("city", v);
     setLabels((l) => ({ ...l, city: opts.cities.find((o) => o.value === v)?.label ?? l.city }));
   };
-  const onBranchCreated = (b: ApiBranch) => {
-    setForm((f) => ({ ...f, branch: String(b.id), assigned_counselor: "" }));
-    setLabels((l) => ({ ...l, branch: b.name, counselor: "" }));
-  };
 
   const createLead = useCreateLead();
   const updateLead = useUpdateLead();
-  const saving = createLead.isPending || updateLead.isPending;
+  const [addingToOtj, setAddingToOtj] = useState(false);
+  const saving = createLead.isPending || updateLead.isPending || addingToOtj || savingRemarks;
 
-  const num = (v: string) => (v ? Number(v) : null);
+  const qc = useQueryClient();
+  /** Saves the remarks kept with Visited office on; the session, or null. */
+  async function saveRemarks(leadApiId: number): Promise<CounsellingSession | null> {
+    if (!remarks) return null;
+    setSavingRemarks(true);
+    try {
+      const session = await physicalCounsellingService.add(leadApiId, remarks);
+      toast.success("Physical counselling saved");
+      for (const key of ["physical-counselling", "lead", "leads"]) void qc.invalidateQueries({ queryKey: [key] });
+      return session;
+    } catch (e) {
+      toast.error(apiErrorMessage(e, "Lead saved, but not the counselling remarks"));
+      return null;
+    } finally {
+      setSavingRemarks(false);
+    }
+  }
 
-  function save() {
-    if (!form.full_name.trim() || !form.phone.trim()) {
-      toast.error("Full name and phone are required.");
+  // OTJ: the lead can be put in a partner's OTJ batch here, unless it is in one already.
+  const { can } = useRole();
+  const inOtjBatch = !!existing?.otj?.length;
+  const offerOtjBatch = form.join_type === "otj" && !inOtjBatch && can("otj.members.add");
+  const otjBatchesQ = useQuery({
+    queryKey: ["otj", "batches", "options"],
+    queryFn: () => otjBatchesService.list({ page_size: 100 }),
+    enabled: offerOtjBatch,
+    staleTime: 60_000,
+  });
+  const otjBatchOptions = (otjBatchesQ.data?.results ?? [])
+    .filter((b) => b.status !== "closed")
+    .map((b) => ({ value: String(b.id), label: `${b.partner_name} · ${b.name}` }));
+
+  // Leads with the same phone number.
+  const phoneQ = usePhoneMatch(form.phone, editing ? existing?.apiId : undefined);
+  const secondPhoneQ = usePhoneMatch(form.secondary_phone, editing ? existing?.apiId : undefined);
+  const [refusedMatches, setRefusedMatches] = useState<ApiPhoneMatch[]>([]);
+  useEffect(() => setRefusedMatches([]), [form.phone, form.secondary_phone]);
+  const phoneMatches = useMemo(() => {
+    const byId = new Map<number, ApiPhoneMatch>();
+    for (const m of [...(phoneQ.data ?? []), ...(secondPhoneQ.data ?? []), ...refusedMatches]) {
+      byId.set(m.id, m);
+    }
+    return [...byId.values()];
+  }, [phoneQ.data, secondPhoneQ.data, refusedMatches]);
+  const pickedCourses = useMemo(
+    () =>
+      [...new Set([form.primary_course, ...form.additional_courses].filter(Boolean))]
+        .map((v) => ({ id: Number(v), label: v === form.primary_course ? labels.course : (courseLabels[v] ?? v) }))
+        .filter((c) => Number.isFinite(c.id)),
+    [form.primary_course, form.additional_courses, labels.course, courseLabels],
+  );
+  // Already a lead: the form goes on that lead instead (new enquiries, the typed details).
+  const existingLead = useExistingLead({
+    matches: editing ? [] : phoneMatches,
+    typed: form,
+    courses: pickedCourses,
+    source: form.source ? Number(form.source) : null,
+    onDone: async (leadId) => {
+      const session = await saveRemarks(leadId);
+      if (session) setCounselled({ session, target: leadId });
+      else navigate(`/leads/${leadId}`);
+    },
+  });
+
+  function save(allowDuplicatePhone = false) {
+    if (!hasContact(form)) {
+      setMissingContact(true);
+      setOpenSections((prev) => new Set(prev).add("basic"));
+      toast.error("Add a name, username or phone number.");
       return;
     }
-    if (apiEnabled && !form.lead_type) {
-      toast.error("Lead type is required.");
-      return;
-    }
 
-    const customData: LeadCustomData = {
-      preferredLearningMode: (form.cd_learning_mode as LearningMode) || undefined,
-      preferredShift: (form.cd_shift as Shift) || undefined,
-      hasLaptop: form.cd_has_laptop === "yes" ? true : form.cd_has_laptop === "no" ? false : undefined,
-      educationLevel: (form.cd_education as EducationLevel) || undefined,
-      institutionName: form.cd_institution.trim() || undefined,
-    };
-
-    const payload: ApiLeadPayload = {
-      full_name: form.full_name.trim(),
-      phone: form.phone.trim(),
-      secondary_phone: form.secondary_phone.trim() || null,
-      email: form.email.trim() || null,
-      address: form.address.trim() || null,
-      // Live backend: numeric lead-type FK id. Mock: legacy string enum (never sent).
-      lead_type: apiEnabled ? num(form.lead_type) : uiLeadTypeToApi(form.lead_type as LeadTypeCode),
-      notes: form.notes.trim() || null,
-      expected_revenue: form.expected_revenue.trim() || null,
-      source: num(form.source),
-      campaign: num(form.campaign),
-      status: num(form.status),
-      priority: num(form.priority),
-      assigned_counselor: num(form.assigned_counselor),
-      primary_course: num(form.primary_course),
-      branch: num(form.branch),
-      province: num(form.province),
-      city: num(form.city),
-      landmark: form.landmark.trim() || null,
-      heard_from: form.heard_from.trim() || null,
-      custom_data: buildCustomDataPayload(customData),
-    };
+    const payload = leadPayloadOf(form);
+    // The remarks turn Visited office on themselves: an edit doesn't also change it.
+    if (editing && remarks) payload.visited_office = existing?.visitedOffice ?? false;
 
     const done = (targetId?: number | string) => navigate(targetId ? `/leads/${targetId}` : "/leads");
     // Additional courses live in the nested collection — sync them, then navigate.
+    // OTJ: add the lead to the picked OTJ batch once it is saved.
+    const addToOtj = async (leadApiId: number) => {
+      if (!offerOtjBatch || !form.otj_batch) return;
+      setAddingToOtj(true);
+      try {
+        const member = await otjBatchesService.addMember(Number(form.otj_batch), { lead: leadApiId });
+        toast.success(`Added to ${member.partner_name} · ${member.otj_batch_name}`);
+      } catch (e) {
+        toast.error(apiErrorMessage(e, "Saved, but not added to the OTJ batch"));
+      } finally {
+        setAddingToOtj(false);
+      }
+    };
     const syncThenDone = (leadApiId?: number, target?: number | string) => {
-      if (apiEnabled && leadApiId != null) void syncAdditionalCourses(leadApiId).finally(() => done(target));
-      else done(target);
+      if (leadApiId != null) {
+        void Promise.allSettled([syncAdditionalCourses(leadApiId), addToOtj(leadApiId), saveRemarks(leadApiId)]).then(
+          ([, , counselling]) => {
+            const session = counselling.status === "fulfilled" ? counselling.value : null;
+            // "What's next?" for the session first; closing it goes on to the lead.
+            if (session) setCounselled({ session, target: leadApiId });
+            else done(target);
+          },
+        );
+      } else done(target);
     };
 
-    if (editing && existing?.apiId != null) {
+    if (editing) {
+      if (existing?.apiId == null) return;
       updateLead.mutate(
         { id: existing.apiId, payload },
         { onSuccess: () => syncThenDone(existing.apiId, existing.apiId) },
       );
-    } else if (editing) {
-      // mock edit — no persistence
-      updateLead.mutate({ id: 0, payload }, { onSuccess: () => done(id) });
     } else {
-      createLead.mutate(payload, { onSuccess: (lead) => syncThenDone(lead?.id, lead?.id) });
+      createLead.mutate(
+        allowDuplicatePhone ? { ...payload, allow_duplicate_phone: true } : payload,
+        {
+          onSuccess: (lead) => syncThenDone(lead?.id, lead?.id),
+          onError: (e) => {
+            const matches = phoneMatchOf(e);
+            if (!matches) return;
+            setRefusedMatches(matches);
+            toast.error("A lead with this phone number already exists.");
+          },
+        },
+      );
     }
   }
 
-  const title = editing ? `Edit ${existing?.fullName ?? "lead"}` : "New Lead";
+  const title = editing ? `Edit ${existing?.fullName ?? "lead"}` : "New lead";
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-24">
@@ -593,86 +640,216 @@ export default function LeadFormPage() {
         <ArrowLeft className="size-4" /> {editing ? "Back to lead" : "Back to leads"}
       </Link>
 
-      <div>
-        <p className="text-brand font-mono text-[11px] font-bold tracking-wider uppercase">
-          {isMock ? "Lead intake · mock preview" : "Lead intake"}
-        </p>
-        <h1 className="font-headline mt-1 text-3xl font-semibold tracking-tight">{title}</h1>
-        <p className="text-muted-foreground mt-1 text-sm">
-          Fields marked <span className="text-destructive">*</span> are required.
-          {isMock && " Saving is disabled in mock preview."}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-2">
+          <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">{title}</h1>
+          {editing && id && <LeadPresence leadId={id} />}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setOpenSections(allOpen ? new Set() : new Set(SECTION_KEYS))}
+        >
+          <ChevronDown className={cn("transition-transform", allOpen && "rotate-180")} />
+          {allOpen ? "Collapse all" : "Expand all"}
+        </Button>
       </div>
 
-      <Section title="Basic Information">
-        <Field label="Full Name" required>
-          <Input value={form.full_name} onChange={(e) => set("full_name", e.target.value)} placeholder="Full name" />
+      <Section
+        title="Basic information"
+        summary={summaryOf([
+          form.visited_office && "Visited office",
+          form.full_name.trim() || form.username.trim(),
+          form.phone.trim(),
+          form.email.trim(),
+        ])}
+        {...section("basic")}
+      >
+        <div className="flex items-center justify-between gap-3 rounded-xl border p-3 sm:col-span-2">
+          <Label htmlFor="lead-visited-office">Visited office</Label>
+          <Switch
+            id="lead-visited-office"
+            checked={form.visited_office}
+            onCheckedChange={(on) => {
+              // Back on for a lead that already visited: nothing new to note.
+              if (on && !(editing && existing?.visitedOffice)) {
+                setAskRemarks(true);
+                return;
+              }
+              set("visited_office", on);
+              setRemarks(null);
+            }}
+          />
+        </div>
+        {remarks && (
+          <p className="text-muted-foreground -mt-2 flex min-w-0 items-center gap-2 text-xs sm:col-span-2">
+            <span className="min-w-0 flex-1 truncate" title={remarks.remarks}>
+              Counselling remarks: {remarks.remarks}
+            </span>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setAskRemarks(true)}>
+              Edit
+            </Button>
+          </p>
+        )}
+        <p className="text-muted-foreground -mb-1 text-xs sm:col-span-2">
+          Give at least one of full name, username or phone. Everything marked{" "}
+          <span className="font-medium">Optional</span> can be left empty.
+        </p>
+        <Field label="Full name" tag="One of these three">
+          <Input
+            value={form.full_name}
+            aria-invalid={showMissing}
+            onChange={(e) => set("full_name", e.target.value)}
+            placeholder="Full name"
+          />
         </Field>
-        <Field label="Primary Phone" required>
-          <Input value={form.phone} onChange={(e) => set("phone", e.target.value)} placeholder="9812345678" />
+        <Field label="Username" tag="One of these three">
+          <Input
+            value={form.username}
+            aria-invalid={showMissing}
+            onChange={(e) => set("username", e.target.value)}
+            placeholder="Username"
+            autoComplete="off"
+            spellCheck={false}
+          />
         </Field>
-        <Field label="Secondary Phone">
-          <Input value={form.secondary_phone} onChange={(e) => set("secondary_phone", e.target.value)} placeholder="Optional" />
+        <Field label="Primary phone" optional={false}>
+          <Input
+            value={form.phone}
+            aria-invalid={showMissing}
+            onBeforeInput={blockNonPhoneInput}
+            onChange={(e) => set("phone", cleanPhoneInput(e.target.value))}
+            placeholder="9812345678"
+            inputMode="tel"
+          />
         </Field>
-        <Field label="Email Address">
+        {showMissing && (
+          <p className="text-destructive -mt-2 text-xs sm:col-span-2">Add a name, username or phone number.</p>
+        )}
+        <Field label="Secondary phone">
+          <Input
+            value={form.secondary_phone}
+            onBeforeInput={blockNonPhoneInput}
+            onChange={(e) => set("secondary_phone", cleanPhoneInput(e.target.value))}
+            placeholder="Optional"
+            inputMode="tel"
+          />
+        </Field>
+        {phoneMatches.length > 0 && (
+          <div className="sm:col-span-2">
+            <PhoneMatchBox
+              matches={phoneMatches}
+              existing={editing ? undefined : existingLead}
+              coursePicker={
+                <Combobox
+                  value={form.primary_course}
+                  onChange={onPickCourse}
+                  options={opts.courses}
+                  placeholder="Select course"
+                  searchPlaceholder="Search courses…"
+                  emptyText="No courses found."
+                  onSearchChange={setCourseSearch}
+                  loading={coursesQ.isFetching}
+                  selectedLabel={labels.course}
+                />
+              }
+              actions={
+                editing ? undefined : (
+                  <ExistingLeadButtons existing={existingLead} saving={saving} onSaveNew={() => save(true)} />
+                )
+              }
+            />
+          </div>
+        )}
+        <Field label="Email address">
           <Input type="email" value={form.email} onChange={(e) => set("email", e.target.value)} placeholder="name@example.com" />
         </Field>
+      </Section>
+      <Section
+        title="Course interest"
+        summary={summaryOf([
+          labels.course,
+          form.additional_courses.length > 0 && `+${form.additional_courses.length} more`,
+          form.join_type !== "normal" && JOIN_LABEL[form.join_type],
+        ])}
+        {...section("course")}
+      >
         <div className="sm:col-span-2">
-          <Field label="Address">
-            <Input value={form.address} onChange={(e) => set("address", e.target.value)} placeholder="Street, area, city" />
+          <Field label="Primary course">
+            <Combobox
+              value={form.primary_course}
+              onChange={onPickCourse}
+              options={opts.courses}
+              placeholder="Select course"
+              searchPlaceholder="Search courses…"
+              emptyText="No courses found."
+              onSearchChange={setCourseSearch}
+              loading={coursesQ.isFetching}
+              selectedLabel={labels.course}
+            />
           </Field>
         </div>
-        {apiEnabled && (
-          <>
-            <Field label="Province">
+        <div className="sm:col-span-2">
+          <Field
+            label="Joins as"
+            optional={false}
+            helper={
+              form.join_type === "otj"
+                ? inOtjBatch
+                  ? `In ${existing?.otj?.[0]?.partner_name} · ${existing?.otj?.[0]?.otj_batch_name}. The partner pays.`
+                  : "A partner college or company pays. Put them in the partner's OTJ batch."
+                : JOIN_TYPES.find((j) => j.value === form.join_type)?.hint
+            }
+          >
+            <Segmented
+              label="Joins as"
+              options={JOIN_TYPES.map((j) => ({ value: j.value, label: j.label }))}
+              value={form.join_type}
+              onChange={(v) => set("join_type", v)}
+              className="w-fit"
+            />
+          </Field>
+        </div>
+        {offerOtjBatch && (
+          <div className="sm:col-span-2">
+            <Field label="OTJ batch" helper="The partner's batch to add them to. You can also add them from the OTJ page.">
               <Combobox
-                value={form.province}
-                onChange={onPickProvince}
-                options={opts.provinces}
-                placeholder="Select province"
-                searchPlaceholder="Search provinces…"
-                emptyText="No provinces found."
-                onSearchChange={setProvinceSearch}
-                loading={provincesQ.isFetching}
-                selectedLabel={labels.province}
+                value={form.otj_batch}
+                onChange={(v) => set("otj_batch", v)}
+                options={otjBatchOptions}
+                placeholder={otjBatchesQ.isLoading ? "Loading OTJ batches…" : "Select OTJ batch"}
+                searchPlaceholder="Search OTJ batches…"
+                emptyText="No open OTJ batches."
+                loading={otjBatchesQ.isFetching}
               />
             </Field>
-            <Field label="City">
-              <Combobox
-                value={form.city}
-                onChange={onPickCity}
-                options={opts.cities}
-                placeholder="Select city"
-                searchPlaceholder="Search cities…"
-                emptyText={form.province ? "No cities in this province." : "No cities found."}
-                onSearchChange={setCitySearch}
-                loading={citiesQ.isFetching}
-                selectedLabel={labels.city}
-              />
-            </Field>
-          </>
+          </div>
         )}
         <div className="sm:col-span-2">
-          <Field label="Landmark">
-            <Input value={form.landmark} onChange={(e) => set("landmark", e.target.value)} placeholder="Nearby landmark" />
+          <Field
+            label="Other courses of interest"
+            helper="Other courses the lead is considering."
+          >
+            <MultiCombobox
+              values={form.additional_courses}
+              onChange={onChangeAdditionalCourses}
+              options={opts.courses.filter((o) => o.value !== form.primary_course)}
+              placeholder="Add courses"
+              searchPlaceholder="Search courses…"
+              emptyText="No courses found."
+              onSearchChange={setCourseSearch}
+              loading={coursesQ.isFetching}
+              selectedLabels={courseLabels}
+            />
           </Field>
         </div>
       </Section>
-
-      <Section title="Lead Classification">
-        <Field label="Lead Type" required>
-          <Combobox
-            value={form.lead_type}
-            onChange={onPickLeadType}
-            options={opts.types}
-            placeholder="Select type"
-            searchPlaceholder="Search lead types…"
-            emptyText="No lead types found."
-            selectedLabel={labels.leadType}
-            footer={createFooter("lead_type", "lead type")}
-          />
-        </Field>
-        <Field label="Lead Source">
+      <Section
+        title="Lead classification"
+        summary={summaryOf([labels.source, labels.status, labels.priority, labels.counselor])}
+        {...section("classification")}
+      >
+        <Field label="Lead source">
           <Combobox
             value={form.source}
             onChange={onPickSource}
@@ -696,7 +873,7 @@ export default function LeadFormPage() {
             footer={createFooter("campaign", "campaign")}
           />
         </Field>
-        <Field label="Current Status">
+        <Field label="Current status">
           <Combobox
             value={form.status}
             onChange={onPickStatus}
@@ -735,107 +912,74 @@ export default function LeadFormPage() {
           />
         </Field>
 
-        {/* Branch + Assigned counselor — one row; counselor is scoped to the branch. */}
-        {apiEnabled ? (
-          <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
-            <Field label="Branch">
-              <Combobox
-                value={form.branch}
-                onChange={onPickBranch}
-                options={opts.branches}
-                placeholder="Select branch"
-                searchPlaceholder="Search branches…"
-                emptyText="No branches found."
-                onSearchChange={setBranchSearch}
-                loading={branchesQ.isFetching}
-                selectedLabel={labels.branch}
-                footer={
-                  <button
-                    type="button"
-                    onClick={() => setBranchDialogOpen(true)}
-                    className="text-brand hover:bg-accent flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm font-medium"
-                  >
-                    <Plus className="size-4" /> Create branch
-                  </button>
-                }
-              />
-            </Field>
-            <Field
-              label="Assigned Counselor"
-              helper={form.branch ? undefined : "Select a branch to choose a counselor"}
-            >
-              <Combobox
-                value={form.assigned_counselor}
-                onChange={onPickCounselor}
-                options={opts.counselors}
-                placeholder={form.branch ? "Select counselor" : "Select a branch first"}
-                searchPlaceholder="Search counselors…"
-                emptyText="No counselors in this branch."
-                onSearchChange={setCounselorSearch}
-                loading={usersQ.isFetching}
-                disabled={!form.branch}
-                selectedLabel={labels.counselor}
-              />
-            </Field>
-          </div>
-        ) : (
-          <Field label="Assigned Counselor">
-            <Combobox
-              value={form.assigned_counselor}
-              onChange={onPickCounselor}
-              options={opts.counselors}
-              placeholder="Unassigned"
-              searchPlaceholder="Search counselors…"
-              emptyText="No counselors."
-              selectedLabel={labels.counselor}
-            />
-          </Field>
-        )}
+        <Field label="Assigned counselor">
+          <Combobox
+            value={form.assigned_counselor}
+            onChange={onPickCounselor}
+            options={opts.counselors}
+            placeholder="Select counselor"
+            searchPlaceholder="Search counselors…"
+            emptyText="No counselors found."
+            onSearchChange={setCounselorSearch}
+            loading={usersQ.isFetching}
+            selectedLabel={labels.counselor}
+          />
+        </Field>
       </Section>
-
-      <Section title="Course Interest" description="Primary course the lead is considering.">
+      <Section
+        title="Address"
+        summary={summaryOf([form.address.trim(), labels.city, labels.province, form.landmark.trim()])}
+        {...section("address")}
+      >
         <div className="sm:col-span-2">
-          <Field label="Primary Course">
-            <Combobox
-              value={form.primary_course}
-              onChange={onPickCourse}
-              options={opts.courses}
-              placeholder="Select course"
-              searchPlaceholder="Search courses…"
-              emptyText="No courses found."
-              onSearchChange={apiEnabled ? setCourseSearch : undefined}
-              loading={apiEnabled && coursesQ.isFetching}
-              selectedLabel={labels.course}
-            />
+          <Field label="Address">
+            <Input value={form.address} onChange={(e) => set("address", e.target.value)} placeholder="Street, area, city" />
           </Field>
         </div>
+        <Field label="Province">
+          <Combobox
+            value={form.province}
+            onChange={onPickProvince}
+            options={opts.provinces}
+            placeholder="Select province"
+            searchPlaceholder="Search provinces…"
+            emptyText="No provinces found."
+            onSearchChange={setProvinceSearch}
+            loading={provincesQ.isFetching}
+            selectedLabel={labels.province}
+          />
+        </Field>
+        <Field label="City">
+          <Combobox
+            value={form.city}
+            onChange={onPickCity}
+            options={opts.cities}
+            placeholder="Select city"
+            searchPlaceholder="Search cities…"
+            emptyText={form.province ? "No cities in this province." : "No cities found."}
+            onSearchChange={setCitySearch}
+            loading={citiesQ.isFetching}
+            selectedLabel={labels.city}
+          />
+        </Field>
         <div className="sm:col-span-2">
-          <Field
-            label="Other courses of interest"
-            helper="Optional — additional courses the lead is considering."
-          >
-            <MultiCombobox
-              values={form.additional_courses}
-              onChange={onChangeAdditionalCourses}
-              options={opts.courses.filter((o) => o.value !== form.primary_course)}
-              placeholder="Add courses"
-              searchPlaceholder="Search courses…"
-              emptyText="No courses found."
-              onSearchChange={apiEnabled ? setCourseSearch : undefined}
-              loading={apiEnabled && coursesQ.isFetching}
-              selectedLabels={courseLabels}
-            />
+          <Field label="Landmark">
+            <Input value={form.landmark} onChange={(e) => set("landmark", e.target.value)} placeholder="Nearby landmark" />
           </Field>
         </div>
-        {isMock && (
-          <p className="text-muted-foreground sm:col-span-2 text-xs">
-            Additional courses aren’t persisted in mock preview — switch to Live to save them.
-          </p>
-        )}
       </Section>
-
-      <Section title="Type-specific Information" description="Stored in the lead's custom fields.">
-        <Field label="Preferred Learning Mode">
+      <Section
+        title="More details"
+        summary={summaryOf([
+          labelOf(LEARNING_MODES, form.cd_learning_mode),
+          labelOf(SHIFTS, form.cd_shift),
+          labelOf(EDUCATION_LEVELS, form.cd_education),
+          form.cd_has_laptop === "yes" ? "Has laptop" : form.cd_has_laptop === "no" ? "No laptop" : "",
+          form.cd_institution.trim(),
+        ])}
+        {...section("details")}
+      >
+        <Field label="Preferred learning mode">
           <OptSelect
             value={form.cd_learning_mode}
             onChange={(v) => set("cd_learning_mode", v)}
@@ -843,7 +987,7 @@ export default function LeadFormPage() {
             options={LEARNING_MODES.map((m) => ({ value: m.value, label: m.label }))}
           />
         </Field>
-        <Field label="Preferred Shift">
+        <Field label="Preferred shift">
           <OptSelect
             value={form.cd_shift}
             onChange={(v) => set("cd_shift", v)}
@@ -851,7 +995,7 @@ export default function LeadFormPage() {
             options={SHIFTS.map((s) => ({ value: s.value, label: s.label }))}
           />
         </Field>
-        <Field label="Education Level">
+        <Field label="Education level">
           <OptSelect
             value={form.cd_education}
             onChange={(v) => set("cd_education", v)}
@@ -859,7 +1003,7 @@ export default function LeadFormPage() {
             options={EDUCATION_LEVELS.map((e) => ({ value: e.value, label: e.label }))}
           />
         </Field>
-        <Field label="Laptop Available">
+        <Field label="Laptop available">
           <OptSelect
             value={form.cd_has_laptop}
             onChange={(v) => set("cd_has_laptop", v)}
@@ -876,15 +1020,15 @@ export default function LeadFormPage() {
           </Field>
         </div>
       </Section>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">General notes</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <Section title="General notes" summary={form.notes.trim()} single {...section("notes")}>
+        <Field label="Notes">
           <Textarea rows={3} value={form.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Short summary note" />
-        </CardContent>
-      </Card>
+        </Field>
+      </Section>
+
+
+
+
 
       {/* Sticky action bar */}
       <div className="bg-background/90 fixed inset-x-0 bottom-0 z-30 border-t backdrop-blur-md">
@@ -892,28 +1036,34 @@ export default function LeadFormPage() {
           <Button variant="outline" onClick={() => navigate(editing ? `/leads/${id}` : "/leads")}>
             Cancel
           </Button>
-          <Button variant="brand" onClick={save} disabled={saving}>
-            {saving ? "Saving…" : editing ? "Save Changes" : "Save Lead"}
+          <Button variant="brand" onClick={() => save()} disabled={saving}>
+            {saving ? "Saving…" : editing ? "Save changes" : "Save lead"}
           </Button>
         </div>
       </div>
 
-      <BranchDialog
-        open={branchDialogOpen}
-        onClose={() => setBranchDialogOpen(false)}
-        branch={null}
-        onCreated={onBranchCreated}
+      <PhysicalCounsellingDialog
+        open={askRemarks}
+        draft={remarks}
+        onDraft={(body) => {
+          setRemarks(body);
+          set("visited_office", true);
+        }}
+        onClose={() => setAskRemarks(false)}
+      />
+      <PhysicalCounsellingDialog
+        open={!!counselled}
+        session={counselled?.session}
+        leadName={form.full_name.trim() || form.username.trim() || undefined}
+        onClose={() => {
+          if (counselled) navigate(`/leads/${counselled.target}`);
+          setCounselled(null);
+        }}
       />
 
       <QuickCreateDialog
         open={createLookup !== null}
-        title={
-          createLookup === "lead_type"
-            ? "New lead type"
-            : createLookup === "source"
-              ? "New source"
-              : "New campaign"
-        }
+        title={createLookup === "source" ? "New source" : "New campaign"}
         pending={createBusy}
         onSubmit={submitCreateLookup}
         onClose={() => setCreateLookup(null)}

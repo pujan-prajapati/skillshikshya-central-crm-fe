@@ -1,6 +1,7 @@
-import { ChevronLeft, ChevronRight, Download, Plus, Trash2, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { ArrowDownUp, ArrowRightLeft, ChevronDown, ChevronLeft, ChevronRight, Download, Mail, Plus, Trash2, Upload } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -13,6 +14,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { BulkMessageButtons } from "@/components/messages/message-buttons";
+import { Combobox } from "@/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
@@ -21,6 +24,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -30,54 +39,84 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useDataSource } from "@/context/data-source";
 import { useRole } from "@/context/role";
-import {
-  COURSE_CATALOG,
-  COUNSELORS,
-  LEAD_PRIORITIES,
-  LEAD_SOURCES,
-  LEAD_STATUSES,
-  LEAD_TYPES,
-} from "@/data/lead-lookups";
-import { LEAD_LIST } from "@/data/mock-leads";
 import { useCourses } from "@/hooks/use-courses";
 import {
   useLeadPriorities,
   useLeadSources,
   useLeadStatuses,
-  useLeadTypes,
 } from "@/hooks/use-lead-config";
+import { useLeadActions } from "@/hooks/use-lead-actions";
 import {
   buildApiParams,
   useBulkAssignLeads,
   useBulkDeleteLeads,
+  useLead,
+  useLeadCounts,
+  useLeadSummary,
   useLeadsList,
+  tabParams,
 } from "@/hooks/use-leads";
 import { useUsers } from "@/hooks/use-users";
+import { apiErrorMessage } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { courseBatchesService } from "@/services/batches.service";
 import { leadsService } from "@/services/leads.service";
+import { otjPartnersService } from "@/services/otj.service";
 import type { LeadListItem } from "@/types/leads";
-import { LeadActionDialogs, type LeadAction } from "./components/lead-action-dialogs";
+import type { ApiLeadFileType } from "@/types/leads-api";
 import {
-  DEFAULT_FILTERS,
-  LeadFilters,
-  type LeadFilterOptions,
+  ACTIVITY_ORDERING,
+  ANY_ACTIVITY_ORDERING,
+  type LeadSort,
+  useActivityView,
+  useLeadSort,
+} from "./components/activity-view";
+import { LeadActionDialogs, type LeadAction, type LeadActionTarget } from "./components/lead-action-dialogs";
+import { TransferDialog } from "./components/transfer-dialog";
+import { EmailComposer } from "./components/email-composer";
+import {
+  filtersFromQuery,
+  INTERESTED_DEFAULTS,
   type LeadFilterState,
-} from "./components/lead-filters";
+  writeFiltersToQuery,
+} from "@/lib/lead-filter-state";
+import { FilterDate, LeadFilters, type LeadFilterOptions } from "./components/lead-filters";
+import { LeadImportDialog } from "./components/lead-import-dialog";
 import { LeadSummaryCards } from "./components/lead-summary-cards";
-import { LeadTable } from "./components/lead-table";
+import { LeadSidePanel } from "./components/lead-side-panel";
+import { LeadTable, type LeadTab } from "./components/lead-table";
+import { QuickAddLeadDialog } from "./components/quick-add-lead-dialog";
 
-/** In the mock preview, the "logged-in counselor" for the Counselor role. */
-const CURRENT_COUNSELOR_ID = "u-sangita";
+const isTab = (v: string | null): v is LeadTab =>
+  v === "new" || v === "responded" || v === "dead" || /^action-\d+$/.test(v ?? "");
 
 export default function LeadsPage() {
   const navigate = useNavigate();
   const { can } = useRole();
-  const { source, isMock } = useDataSource();
-  const apiEnabled = source === "api";
-  const canViewAll = can("leads.view.all");
 
-  const [filters, setFilters] = useState<LeadFilterState>(DEFAULT_FILTERS);
+  // New: leads nobody has called, set a follow-up for or added an enquiry to yet.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  // Every action switched on in Settings › Actions is a tab between Responded and Dead leads.
+  const actionsQ = useLeadActions();
+  const tabs: { key: LeadTab; label: string }[] = [
+    { key: "new", label: "New" },
+    { key: "responded", label: "Responded" },
+    ...(actionsQ.data ?? [])
+      .filter((a) => a.show_on_leads)
+      .map((a) => ({ key: `action-${a.id}` as LeadTab, label: a.name })),
+    { key: "dead", label: "Dead leads" },
+  ];
+  // Old links to the Not interested / next batch tabs open that action's tab.
+  const oldTab = (actionsQ.data ?? []).find((a) => a.kind !== "" && a.kind === tabParam);
+  const tab: LeadTab = oldTab ? `action-${oldTab.id}` : isTab(tabParam) ? tabParam : "new";
+  const openAction = (actionsQ.data ?? []).find((a) => tab === `action-${a.id}`) ?? null;
+  const setAside = openAction?.kind === "not_interested" || openAction?.kind === "next_batch";
+  const nextBatchTab = openAction?.kind === "next_batch";
+  // The filters live in the URL as comma lists (?status=3,7&course=12,blank), so a
+  // link or a reload keeps them; ?origin=walk_in (the dashboard cards) still works.
+  const [filters, setFilters] = useState<LeadFilterState>(() => filtersFromQuery(searchParams));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -85,49 +124,114 @@ export default function LeadsPage() {
   const [actionId, setActionId] = useState<string | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
+  const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
+  const [bulkTransferOpen, setBulkTransferOpen] = useState(false);
   const [bulkAssignTo, setBulkAssignTo] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [panelId, setPanelId] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
-  // Codes (mock) and numeric IDs (api) aren't interchangeable — reset on switch.
+  // Options for the filter dropdowns.
+  const statusesQ = useLeadStatuses();
+  const sourcesQ = useLeadSources();
+  const prioritiesQ = useLeadPriorities();
+  // The course filter searches the server; the import dialog keeps the first page.
+  const coursesQ = useCourses(1, 100, "");
+  const [courseSearch, setCourseSearch] = useState("");
+  const courseHitsQ = useCourses(1, 50, courseSearch);
+  // Names of courses seen in any search, for picks that drop out of a later one.
+  const [courseLabels, setCourseLabels] = useState<Record<string, string>>({});
   useEffect(() => {
-    setFilters(DEFAULT_FILTERS);
+    const seen = [...(coursesQ.data?.results ?? []), ...(courseHitsQ.data?.results ?? [])];
+    if (seen.length === 0) return;
+    setCourseLabels((prev) => {
+      const missing = seen.filter((c) => prev[String(c.id)] !== c.name);
+      if (missing.length === 0) return prev;
+      const next = { ...prev };
+      for (const c of missing) next[String(c.id)] = c.name;
+      return next;
+    });
+  }, [coursesQ.data, courseHitsQ.data]);
+  const onCourseSearch = useCallback((q: string) => setCourseSearch(q.trim()), []);
+  // Next batch tab: its batch filter, over upcoming and running batches.
+  const [batchSearch, setBatchSearch] = useState("");
+  const batchesQ = useQuery({
+    queryKey: ["course-batches", "interested-filter", batchSearch],
+    queryFn: () =>
+      courseBatchesService.list({
+        page_size: 50,
+        search: batchSearch || undefined,
+        status: ["upcoming", "running"],
+        ordering: "start_date",
+      }),
+    enabled: nextBatchTab,
+    staleTime: 60 * 1000,
+  });
+  const batchOptions = useMemo(
+    () =>
+      (batchesQ.data?.results ?? []).map((b) => ({
+        value: String(b.id),
+        label: [b.name, b.course_name].filter(Boolean).join(" · "),
+      })),
+    [batchesQ.data],
+  );
+  const usersQ = useUsers(1, 100, "", true);
+  const otjPartnersQ = useQuery({
+    queryKey: ["otj", "partners", "options"],
+    queryFn: () => otjPartnersService.list({ page_size: 100 }),
+    enabled: can("otj.partners.view"),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const options: LeadFilterOptions = useMemo(
+    () => ({
+      statuses: (statusesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
+      sources: (sourcesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
+      priorities: (prioritiesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+      courses: (coursesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
+      courseHits: (courseHitsQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
+      counselors: (usersQ.data?.results ?? []).map((u) => ({ value: String(u.id), label: u.name })),
+      otjPartners: (otjPartnersQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+    }),
+    [statusesQ.data, sourcesQ.data, prioritiesQ.data, coursesQ.data, courseHitsQ.data, usersQ.data, otjPartnersQ.data],
+  );
+
+  // Responded: the Last activity column shows the last call or the last other change.
+  const [view, pickView] = useActivityView();
+  // Each tab sorts newest first (an action's tab: newest marked) or by last activity.
+  const [sort, pickSort] = useLeadSort(tab);
+  const newest = setAside ? "-parked_at" : openAction ? "-action_at" : "-created_at";
+  const ordering =
+    sort === "activity" ? (tab === "responded" ? ACTIVITY_ORDERING[view] : ANY_ACTIVITY_ORDERING) : newest;
+  // What each person sees is decided by the backend.
+  const { items, count, isLoading } = useLeadsList(filters, page, pageSize, ordering, tab);
+  // The Next batch tab's own filters do not narrow the other tabs' counts.
+  const countFilters = useMemo(() => ({ ...filters, ...INTERESTED_DEFAULTS }), [filters]);
+  const tabCounts = useLeadCounts(
+    nextBatchTab ? countFilters : filters,
+    tabs.map((t) => t.key),
+  );
+
+  function changeTab(next: LeadTab) {
+    if (next === tab) return;
+    // Leaving the Next batch tab drops its batch and start-date filters.
+    const kept = { ...filters, ...INTERESTED_DEFAULTS };
+    if (nextBatchTab) setFilters(kept);
+    setSearchParams(
+      (prev) => {
+        const params = nextBatchTab ? writeFiltersToQuery(kept, new URLSearchParams(prev)) : new URLSearchParams(prev);
+        if (next === "new") params.delete("tab");
+        else params.set("tab", next);
+        return params;
+      },
+      { replace: true },
+    );
     setPage(1);
     setSelected(new Set());
-  }, [source]);
-
-  // Live config for the filter dropdowns (only fetched on the API path).
-  const statusesQ = useLeadStatuses(apiEnabled);
-  const sourcesQ = useLeadSources(apiEnabled);
-  const prioritiesQ = useLeadPriorities(apiEnabled);
-  const typesQ = useLeadTypes(apiEnabled);
-  const coursesQ = useCourses(1, 100, "");
-  const usersQ = useUsers(1, 100);
-
-  const options: LeadFilterOptions = useMemo(() => {
-    if (apiEnabled) {
-      return {
-        statuses: (statusesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
-        sources: (sourcesQ.data?.results ?? []).map((s) => ({ value: String(s.id), label: s.name })),
-        priorities: (prioritiesQ.data?.results ?? []).map((p) => ({ value: String(p.id), label: p.name })),
-        courses: (coursesQ.data?.results ?? []).map((c) => ({ value: String(c.id), label: c.name })),
-        counselors: (usersQ.data?.results ?? []).map((u) => ({ value: String(u.id), label: u.name })),
-        types: (typesQ.data?.results ?? []).map((t) => ({ value: String(t.id), label: t.name })),
-      };
-    }
-    return {
-      statuses: LEAD_STATUSES.map((s) => ({ value: s.value, label: s.label })),
-      sources: LEAD_SOURCES.map((s) => ({ value: s.value, label: s.label })),
-      priorities: LEAD_PRIORITIES.map((p) => ({ value: p.value, label: p.label })),
-      courses: COURSE_CATALOG.map((c) => ({ value: c.id, label: c.name })),
-      counselors: COUNSELORS.map((c) => ({ value: c.id, label: c.name })),
-      types: LEAD_TYPES.map((t) => ({ value: t.value, label: t.label })),
-    };
-  }, [apiEnabled, statusesQ.data, sourcesQ.data, prioritiesQ.data, typesQ.data, coursesQ.data, usersQ.data]);
-
-  // Counselors (mock role preview) see only their own book; API is governed by the backend.
-  const effectiveFilters =
-    isMock && !canViewAll ? { ...filters, assignedTo: CURRENT_COUNSELOR_ID } : filters;
-
-  const { items, count, isLoading } = useLeadsList(effectiveFilters, page, pageSize);
+  }
+  const summaryQ = useLeadSummary();
   const bulkDelete = useBulkDeleteLeads();
   const bulkAssign = useBulkAssignLeads();
 
@@ -164,17 +268,15 @@ export default function LeadsPage() {
   const currentPage = Math.min(page, totalPages);
   const start = (currentPage - 1) * pageSize;
 
-  const summaryLeads = useMemo(
-    () =>
-      isMock
-        ? LEAD_LIST.filter((l) => canViewAll || l.assignedTo === CURRENT_COUNSELOR_ID)
-        : items,
-    [isMock, canViewAll, items],
-  );
-
   function updateFilters(next: LeadFilterState) {
     setFilters(next);
     setPage(1);
+    // Search stays out of the URL; the rest is written only when it changed.
+    const before = writeFiltersToQuery(filters, new URLSearchParams()).toString();
+    const after = writeFiltersToQuery(next, new URLSearchParams()).toString();
+    if (before !== after) {
+      setSearchParams((prev) => writeFiltersToQuery(next, new URLSearchParams(prev)), { replace: true });
+    }
   }
   function toggle(id: string) {
     setSelected((prev) => {
@@ -197,83 +299,238 @@ export default function LeadsPage() {
     });
   }
 
-  function exportCsv() {
-    if (isMock) {
-      toast.info("Export CSV", { description: "Switch to the live data source to export." });
-      return;
+  /** Downloads the leads the filters show, or only the selected ones (`ids`). */
+  async function exportLeads(fileType: ApiLeadFileType, ids?: number[]) {
+    setExporting(true);
+    try {
+      await leadsService.exportLeads(
+        {
+          ...buildApiParams(filters, 1, pageSize, "-created_at"),
+          ...tabParams(tab),
+        },
+        fileType,
+        ids,
+      );
+    } catch (e) {
+      toast.error(apiErrorMessage(e, "Could not export the leads"));
+    } finally {
+      setExporting(false);
     }
-    window.open(leadsService.exportCsvUrl(buildApiParams(effectiveFilters, 1, 100, "-created_at")), "_blank");
   }
 
-  const activeLead: LeadListItem | null = actionId
-    ? items.find((l) => l.id === actionId) ?? null
-    : null;
+  function startImport() {
+    setImportOpen(true);
+  }
+
+  // The row on this page, else the lead the side panel loaded: a lead can leave
+  // the list (a live change moved it to another tab) while its panel is open.
+  const rowLead: LeadListItem | null = actionId ? items.find((l) => l.id === actionId) ?? null : null;
+  const { lead: openedLead } = useLead(actionId != null && rowLead == null ? actionId : undefined);
+  const activeLead: LeadActionTarget | null = rowLead ?? openedLead ?? null;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-brand font-mono text-[11px] font-bold tracking-wider uppercase">
-            CRM Workspace
-          </p>
-          <h1 className="font-headline mt-1 text-3xl font-semibold tracking-tight">Leads</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
+          <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Leads</h1>
+          <p className="font-general-sans mt-1 leading-5 text-[#4a5565]">
             Manage inquiries, assignments, follow-ups, and enrollment progress.
-            {isMock && " Previewing mock data."}
-            {!canViewAll && isMock && " Showing leads assigned to you."}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => toast.info("Import Leads", { description: "Bulk import ships with the backend importer." })}>
-            <Upload /> Import
-          </Button>
-          <Button variant="outline" onClick={exportCsv}>
-            <Download /> Export
-          </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {can("leads.import") && (
+            <Button variant="outline" onClick={startImport}>
+              <Upload /> Import
+            </Button>
+          )}
+          {can("leads.export") && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button loading={exporting} variant="outline" disabled={exporting}>
+                  <Download /> Export <ChevronDown className="opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void exportLeads("csv")}>CSV</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportLeads("xlsx")}>Excel</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {can("email.templates.view") && (
+            <Button variant="outline" onClick={() => navigate("/email-templates")}>
+              <Mail /> Email templates
+            </Button>
+          )}
           {can("recycle_bin.view") && (
             <Button variant="outline" onClick={() => navigate("/leads/recycle-bin")}>
               <Trash2 /> Recycle bin
             </Button>
           )}
           {can("leads.create") && (
-            <Button variant="brand" onClick={() => navigate("/leads/new")}>
-              <Plus /> New Lead
+            <Button aria-keyshortcuts="N" variant="brand" onClick={() => setQuickAddOpen(true)}>
+              <Plus /> New lead
             </Button>
           )}
         </div>
       </div>
 
-      <LeadSummaryCards leads={summaryLeads} />
+      <LeadSummaryCards summary={summaryQ.data} />
 
-      <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_3px_0_rgba(0,0,0,0.05),0_1px_2px_-1px_rgba(0,0,0,0.05)]">
+      <div className="bg-card overflow-hidden rounded-lg border">
+        <div className="flex gap-1 overflow-x-auto border-b px-4" role="tablist">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => changeTab(t.key)}
+              className={cn(
+                "-mb-px flex shrink-0 cursor-pointer items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition-colors",
+                tab === t.key
+                  ? "border-primary text-foreground"
+                  : "text-muted-foreground hover:text-foreground border-transparent",
+              )}
+            >
+              {t.label}
+              {tabCounts[t.key] != null && (
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 text-xs tabular-nums",
+                    tab === t.key ? "bg-primary-100 text-primary-700" : "bg-muted",
+                  )}
+                >
+                  {tabCounts[t.key]}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
         <div className="border-b p-4">
-          <LeadFilters value={filters} onChange={updateFilters} options={options} showScopeToggles={isMock} />
+          <LeadFilters
+            value={filters}
+            onChange={updateFilters}
+            options={options}
+            onCourseSearch={onCourseSearch}
+            coursesLoading={courseHitsQ.isFetching && !courseHitsQ.data}
+            courseLabels={courseLabels}
+            extra={
+              nextBatchTab && (
+                <>
+                  <span className="bg-border mx-1 hidden h-5 w-px sm:block" aria-hidden />
+                  <Combobox
+                    value={filters.interestedBatch === "all" ? "" : filters.interestedBatch}
+                    onChange={(v) => updateFilters({ ...filters, interestedBatch: v || "all" })}
+                    options={batchOptions}
+                    placeholder="All batches"
+                    searchPlaceholder="Search batches…"
+                    emptyText="No upcoming or running batches."
+                    onSearchChange={setBatchSearch}
+                    loading={batchesQ.isFetching && !batchesQ.data}
+                    className={cn(
+                      "h-9 w-auto max-w-[16rem] min-w-40 rounded-full",
+                      filters.interestedBatch !== "all" && "border-brand bg-brand/10 text-brand",
+                    )}
+                  />
+                  <FilterDate
+                    label="Starts from"
+                    value={filters.interestedFrom}
+                    max={filters.interestedTo || undefined}
+                    onChange={(v) => updateFilters({ ...filters, interestedFrom: v })}
+                  />
+                  <FilterDate
+                    label="to"
+                    value={filters.interestedTo}
+                    min={filters.interestedFrom || undefined}
+                    onChange={(v) => updateFilters({ ...filters, interestedTo: v })}
+                  />
+                </>
+              )
+            }
+            sort={
+              <Select
+                value={sort}
+                onValueChange={(v) => {
+                  pickSort(v as LeadSort);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger aria-label="Sort" className="h-9 w-auto shrink-0 gap-2 rounded-full">
+                  <ArrowDownUp className="size-4 opacity-60" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="newest">Newest first</SelectItem>
+                  <SelectItem value="activity">Last activity</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          />
         </div>
 
         {selected.size > 0 && (
           <div className="bg-brand-fixed-dim/15 flex items-center justify-between border-b px-4 py-2 text-sm">
             <span className="font-medium">{selected.size} selected</span>
             <div className="flex gap-2">
-              {can("leads.assign") && (
+              {can("email.send") && (
                 <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedApiIds.length === 0}
+                  onClick={() => setBulkEmailOpen(true)}
+                >
+                  <Mail /> Email
+                </Button>
+              )}
+              <BulkMessageButtons
+                target="leads"
+                ids={selectedApiIds}
+                noun="lead"
+                onSent={() => setSelected(new Set())}
+              />
+              {can("leads.assign") && (
+                <Button loading={bulkAssign.isPending}
                   size="sm"
                   variant="outline"
                   disabled={selectedApiIds.length === 0 || bulkAssign.isPending}
                   onClick={() => setBulkAssignOpen(true)}
                 >
-                  {bulkAssign.isPending ? "Assigning…" : "Assign"}
+                  Assign
+                </Button>
+              )}
+              {(can("leads.transfer") || can("students.transfer")) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedApiIds.length === 0}
+                  onClick={() => setBulkTransferOpen(true)}
+                >
+                  <ArrowRightLeft /> Transfer
                 </Button>
               )}
               {can("leads.delete") && (
-                <Button
+                <Button loading={bulkDelete.isPending}
                   size="sm"
                   variant="outline"
                   className="text-destructive hover:text-destructive"
                   disabled={selectedApiIds.length === 0 || bulkDelete.isPending}
                   onClick={() => setBulkDeleteOpen(true)}
                 >
-                  {bulkDelete.isPending ? "Deleting…" : "Delete"}
+                  Delete
                 </Button>
+              )}
+              {can("leads.export") && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="sm" variant="outline" disabled={selectedApiIds.length === 0 || exporting}>
+                      <Download /> Export <ChevronDown className="opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => void exportLeads("csv", selectedApiIds)}>CSV</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void exportLeads("xlsx", selectedApiIds)}>Excel</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
                 Clear
@@ -291,17 +548,34 @@ export default function LeadsPage() {
         ) : (
           <LeadTable
             leads={items}
+            search={filters.search}
+            tab={tab}
+            action={openAction}
             selected={selected}
+            openId={panelOpen ? panelId : null}
             onToggle={toggle}
             onToggleAll={toggleAll}
+            onOpen={(id) => {
+              setPanelId(id);
+              setPanelOpen(true);
+            }}
             onAction={(a, id) => {
               setActionId(id);
               setAction(a);
             }}
+            showActivity={tab === "responded" || sort === "activity"}
+            view={view}
+            onView={(v) => {
+              pickView(v);
+              setPage(1);
+            }}
             can={{
               edit: can("leads.edit"),
+              delete: can("leads.delete"),
               assign: can("leads.assign"),
               logActivity: can("leads.log_activity"),
+              convert: can("enrollment.create") || can("enrollment.manage"),
+              pay: can("payment.record"),
             }}
           />
         )}
@@ -334,18 +608,28 @@ export default function LeadsPage() {
           </div>
 
           <div className="flex items-center gap-1">
-            <Button variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((p) => p - 1)}>
+            <Button aria-keyshortcuts="[" variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((p) => p - 1)}>
               <ChevronLeft /> Previous
             </Button>
             <span className="text-muted-foreground px-3 text-sm">
               Page {currentPage} of {totalPages}
             </span>
-            <Button variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((p) => p + 1)}>
+            <Button aria-keyshortcuts="]" aria-label="Next page" variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((p) => p + 1)}>
               Next <ChevronRight />
             </Button>
           </div>
         </div>
       </div>
+
+      <LeadSidePanel
+        leadId={panelId}
+        open={panelOpen}
+        onClose={() => setPanelOpen(false)}
+        onAction={(a, id) => {
+          setActionId(id);
+          setAction(a);
+        }}
+      />
 
       <LeadActionDialogs
         action={action}
@@ -354,6 +638,30 @@ export default function LeadsPage() {
           setAction(null);
           setActionId(null);
         }}
+        onDeleted={() => {
+          if (actionId === panelId) setPanelOpen(false);
+        }}
+        onMoved={() => {
+          if (actionId === panelId) setPanelOpen(false);
+        }}
+      />
+
+      <TransferDialog
+        open={bulkTransferOpen}
+        leads={items
+          .filter((l) => selected.has(l.id) && l.apiId != null)
+          .map((l) => ({ id: l.apiId as number, name: l.fullName }))}
+        onClose={() => setBulkTransferOpen(false)}
+        onMoved={() => setSelected(new Set())}
+      />
+
+      <EmailComposer
+        open={bulkEmailOpen}
+        onClose={() => setBulkEmailOpen(false)}
+        onSent={() => setSelected(new Set())}
+        leads={items
+          .filter((l) => selected.has(l.id) && l.apiId != null)
+          .map((l) => ({ id: l.apiId as number, name: l.fullName, email: l.email }))}
       />
 
       <Dialog open={bulkAssignOpen} onOpenChange={setBulkAssignOpen}>
@@ -365,7 +673,7 @@ export default function LeadsPage() {
             <DialogDescription>Choose the counselor to own the selected leads.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 py-2">
-            <Label>Counselor</Label>
+            <Label required>Counselor</Label>
             <Select value={bulkAssignTo} onValueChange={setBulkAssignTo}>
               <SelectTrigger>
                 <SelectValue placeholder="Select counselor" />
@@ -389,12 +697,12 @@ export default function LeadsPage() {
             <Button variant="outline" onClick={() => setBulkAssignOpen(false)} disabled={bulkAssign.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={bulkAssign.isPending}
               variant="brand"
               onClick={confirmBulkAssign}
               disabled={!bulkAssignTo || selectedApiIds.length === 0 || bulkAssign.isPending}
             >
-              {bulkAssign.isPending ? "Assigning…" : "Assign"}
+              Assign
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -432,6 +740,8 @@ export default function LeadsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <LeadImportDialog open={importOpen} onClose={() => setImportOpen(false)} options={options} />
+      <QuickAddLeadDialog open={quickAddOpen} onOpenChange={setQuickAddOpen} />
     </div>
   );
 }

@@ -1,10 +1,21 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { apiErrorMessage } from "@/lib/api";
+import { completedToast } from "@/lib/certificates-toast";
 import { batchesService, courseBatchesService } from "@/services/batches.service";
-import type { BatchListParams, BatchPayload, CourseBatchListParams, CourseBatchPayload } from "@/types";
+import { globalListsService } from "@/services/global-lists.service";
+import type { CertificateIssueExtras } from "@/types/certificates";
+import type {
+  BatchCostPayload,
+  BatchListParams,
+  BatchMoney,
+  BatchPayload,
+  CourseBatchListParams,
+  CourseBatchPayload,
+} from "@/types";
 
-/* ------------------------------------------------------- time slots (Batch) */
+/* ----------------------------------------------------------- shifts (Batch) */
 
 export function useBatches(params: BatchListParams = {}, enabled = true) {
   return useQuery({
@@ -21,10 +32,10 @@ export function useCreateBatch() {
   return useMutation({
     mutationFn: (payload: BatchPayload) => batchesService.create(payload),
     onSuccess: (b) => {
-      toast.success(`Time slot "${b.name}" created`);
+      toast.success(`Shift "${b.name}" created`);
       void qc.invalidateQueries({ queryKey: ["batches"] });
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not create time slot")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not create shift")),
   });
 }
 
@@ -34,12 +45,12 @@ export function useUpdateBatch() {
     mutationFn: ({ id, payload }: { id: number; payload: BatchPayload }) =>
       batchesService.update(id, payload),
     onSuccess: () => {
-      toast.success("Time slot updated");
+      toast.success("Shift updated");
       void qc.invalidateQueries({ queryKey: ["batches"] });
       // Cohort rows carry a denormalized batch_name.
       void qc.invalidateQueries({ queryKey: ["course-batches"] });
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not update time slot")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not update shift")),
   });
 }
 
@@ -48,11 +59,11 @@ export function useDeleteBatch() {
   return useMutation({
     mutationFn: (id: number) => batchesService.remove(id),
     onSuccess: () => {
-      toast.success("Time slot deleted");
+      toast.success("Shift deleted");
       void qc.invalidateQueries({ queryKey: ["batches"] });
       void qc.invalidateQueries({ queryKey: ["course-batches"] });
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not delete time slot")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not delete shift")),
   });
 }
 
@@ -72,11 +83,11 @@ export function useCreateCourseBatch() {
   return useMutation({
     mutationFn: (payload: CourseBatchPayload) => courseBatchesService.create(payload),
     onSuccess: (cb) => {
-      // coursebatch_id is generated server-side — show it so it can be quoted to the lead.
-      toast.success(`Course batch "${cb.name}" created`, { description: cb.coursebatch_id });
+      // Its number (or the generated ID), so it can be quoted to the lead.
+      toast.success(`Batch "${cb.name}" created`, { description: cb.code ?? cb.coursebatch_id });
       void qc.invalidateQueries({ queryKey: ["course-batches"] });
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not create course batch")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not create batch")),
   });
 }
 
@@ -86,10 +97,10 @@ export function useUpdateCourseBatch() {
     mutationFn: ({ id, payload }: { id: number; payload: CourseBatchPayload }) =>
       courseBatchesService.update(id, payload),
     onSuccess: () => {
-      toast.success("Course batch updated");
+      toast.success("Batch updated");
       void qc.invalidateQueries({ queryKey: ["course-batches"] });
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not update course batch")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not update batch")),
   });
 }
 
@@ -98,9 +109,170 @@ export function useDeleteCourseBatch() {
   return useMutation({
     mutationFn: (id: number) => courseBatchesService.remove(id),
     onSuccess: () => {
-      toast.success("Course batch deleted");
-      void qc.invalidateQueries({ queryKey: ["course-batches"] });
+      toast.success("Batch deleted");
+      // Its enrollments, students, payments and certificates went with it.
+      for (const key of [
+        "course-batches", "lead", "leads", "enrollments", "students", "student", "payments",
+        "invoices", "certificates", "reports", "teams",
+      ]) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
     },
-    onError: (e) => toast.error(apiErrorMessage(e, "Could not delete course batch")),
+    onError: (e) => toast.error(apiErrorMessage(e, "Could not delete batch")),
   });
+}
+
+/** What deleting a batch would remove (enrollments, students, payments…). */
+export function useBatchDeleteCheck(id: number | null) {
+  return useQuery({
+    queryKey: ["course-batches", "delete-check", id],
+    queryFn: () => courseBatchesService.deleteCheck(id as number),
+    enabled: id != null,
+    staleTime: 0,
+  });
+}
+
+/** Who sits in a course batch now, who moved in, and who is paused out of it. */
+export function useBatchStudents(id: number | null) {
+  return useQuery({
+    queryKey: ["course-batches", "students", id],
+    queryFn: () => courseBatchesService.students(id as number),
+    enabled: id != null,
+  });
+}
+
+/** Every course with its batches counted (the Batches page's course cards). */
+export function useCourseBatchSummary(enabled = true) {
+  return useQuery({
+    queryKey: ["course-batches", "by-course"],
+    queryFn: () => courseBatchesService.byCourse(),
+    enabled,
+  });
+}
+
+/** The batch as the team's batch sheet: each student's fees, paid, left and newest note. */
+export function useBatchSheet(id: number | null) {
+  return useQuery({
+    queryKey: ["course-batches", "sheet", id],
+    queryFn: () => courseBatchesService.sheet(id as number),
+    enabled: id != null,
+  });
+}
+
+export function useCourseBatch(id: number | null) {
+  return useQuery({
+    queryKey: ["course-batches", "detail", id],
+    queryFn: () => courseBatchesService.get(id as number),
+    enabled: id != null && Number.isFinite(id),
+    retry: false,
+  });
+}
+
+/** Pending enrollments that picked this batch; they take a seat when confirmed. */
+export function useBatchPending(id: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["course-batches", "pending", id],
+    queryFn: () =>
+      globalListsService.enrollments({ batch: id, status: "pending", page_size: 100 }),
+    enabled: id != null && enabled,
+  });
+}
+
+/* ------------------------------------------------------- batch money */
+
+export function useBatchMoney(id: number | null) {
+  return useQuery({
+    queryKey: ["course-batches", "money", id],
+    queryFn: () => courseBatchesService.money(id as number),
+    enabled: id != null,
+  });
+}
+
+/** Each batch money action replies with the new money; the list and reports refresh. */
+function useBatchMoneyAction<V, R extends BatchMoney = BatchMoney>(
+  run: (vars: V) => Promise<R>,
+  /** The toast, or a function that shows its own. */
+  done: string | ((reply: R, vars: V) => void),
+  failed: string,
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSuccess: (money, vars) => {
+      if (typeof done === "string") toast.success(done);
+      else done(money, vars);
+      if ("figures" in money) qc.setQueryData(["course-batches", "money", money.batch], money);
+      // Closing changes the state of the students' Teams licences.
+      for (const key of ["course-batches", "reports", "teams", "lead", "enrollments"]) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
+    },
+    onError: (e) => toast.error(apiErrorMessage(e, failed)),
+  });
+}
+
+export function useAddBatchCost() {
+  return useBatchMoneyAction(
+    ({ id, payload }: { id: number; payload: BatchCostPayload }) =>
+      courseBatchesService.addCost(id, payload),
+    "Cost added",
+    "Could not add the cost",
+  );
+}
+
+export function useVoidBatchCost() {
+  return useBatchMoneyAction(
+    ({ id, costId, reason }: { id: number; costId: number; reason: string }) =>
+      courseBatchesService.voidCost(id, costId, reason),
+    "Cost voided",
+    "Could not void the cost",
+  );
+}
+
+/** Close (mark complete) a batch. send: true Save and send, false Save only. */
+export function useCloseBatch() {
+  const navigate = useNavigate();
+  return useBatchMoneyAction(
+    ({
+      id,
+      reason,
+      closeAnyway,
+      send,
+      extras,
+    }: {
+      id: number;
+      reason: string;
+      closeAnyway?: boolean;
+      send?: boolean;
+      extras?: CertificateIssueExtras;
+    }) => courseBatchesService.close(id, reason, closeAnyway, send, extras),
+    (reply, { id }) =>
+      completedToast("Batch", reply.certificates, () => navigate(`/batches/${id}?tab=certificates`)),
+    "Could not close the batch",
+  );
+}
+
+/** Leads waiting for this batch (Interested in next batch). */
+export function useBatchInterested(id: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["course-batches", "interested", id],
+    queryFn: () => courseBatchesService.interested(id as number),
+    enabled: id != null && enabled,
+  });
+}
+
+export function useBatchCloseCheck(id: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["course-batches", "close-check", id],
+    queryFn: () => courseBatchesService.closeCheck(id as number),
+    enabled: id != null && enabled,
+  });
+}
+
+export function useReopenBatch() {
+  return useBatchMoneyAction(
+    ({ id, reason }: { id: number; reason: string }) => courseBatchesService.reopen(id, reason),
+    "Batch reopened",
+    "Could not reopen the batch",
+  );
 }

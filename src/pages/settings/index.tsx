@@ -1,5 +1,6 @@
-import { Lock, Pencil, Plus, RefreshCcw, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -11,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -23,14 +25,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useDataSource } from "@/context/data-source";
-import { useRole } from "@/context/role";
+import { useRole, type Capability } from "@/context/role";
+import { SETTINGS_VOCAB_MODELS, crudPerms } from "@/lib/rights";
 import { useAuth } from "@/context/auth";
-import { LEAD_PRIORITIES, LEAD_SOURCES, LEAD_STATUSES, LEAD_TYPES } from "@/data/lead-lookups";
+import { useWorkspace } from "@/context/workspace";
 import {
   campaignHooks,
   institutionHooks,
   learningModeHooks,
+  paymentAccountHooks,
   priorityHooks,
   sourceHooks,
   statusHooks,
@@ -42,33 +45,112 @@ import {
   useLeadStatuses,
   useLeadTags,
   useLearningModes,
+  usePaymentAccounts,
 } from "@/hooks/use-lead-config";
+import { sectorHooks, useSectors } from "@/hooks/use-b2b";
 import { cn } from "@/lib/utils";
-import { formatDateTime } from "@/lib/leads-format";
-import { useOrbitChatSyncState, useUpdateOrbitChatSync } from "@/hooks/use-orbitchat";
+import type { ApiLeadSource, ApiPaymentAccount } from "@/types/leads-api";
+import { ActionsSettingsPanel } from "./actions-settings";
+import { AutomationsSettingsPanel } from "./automations-settings";
+import { EmailSettingsPanel } from "./email-settings";
+import { OrbitChatSettingsPanel } from "./orbitchat-settings";
+import { PaymentAccountDeleteDialog } from "./payment-account-delete-dialog";
+import { SourceDeleteDialog } from "./source-delete-dialog";
+import { OrganisationSettingsPanel } from "./organisation-settings";
+import { CertificateSettingsPanel } from "./certificate-settings";
+import { CertificateTemplatesSettingsPanel } from "./certificate-templates-settings";
+import { useCertificateTemplateRights } from "@/hooks/use-certificate-templates";
+import { LeadExportSettingsPanel } from "./lead-export-settings";
+import { StorageSettingsPanel } from "./storage-settings";
+import { MessagingSettingsPanel } from "./messaging-settings";
+import { FonepaySettingsPanel } from "./fonepay-settings";
+import { TidyCalSettingsPanel } from "./tidycal-settings";
+import { WorkspacesSettingsPanel } from "./workspaces-settings";
 
 type Section =
+  | "sectors"
   | "sources"
   | "campaigns"
   | "statuses"
+  | "actions"
+  | "automations"
   | "priorities"
   | "tags"
-  | "types"
   | "learning_modes"
   | "institutions"
-  | "integrations";
+  | "payment_accounts"
+  | "storage"
+  | "email"
+  | "messaging"
+  | "tidycal"
+  | "fonepay"
+  | "orbitchat"
+  | "workspaces"
+  | "organisation"
+  | "lead-exports"
+  | "certificate"
+  | "certificate-templates";
 
 const SECTIONS: { key: Section; label: string }[] = [
-  { key: "sources", label: "Lead Sources" },
+  { key: "sectors", label: "Sectors" },
+  { key: "sources", label: "Lead sources" },
   { key: "campaigns", label: "Campaigns" },
   { key: "statuses", label: "Statuses" },
+  { key: "actions", label: "Actions" },
+  { key: "automations", label: "Automations" },
   { key: "priorities", label: "Priorities" },
   { key: "tags", label: "Tags" },
-  { key: "types", label: "Lead Types" },
-  { key: "learning_modes", label: "Learning Modes" },
+  { key: "learning_modes", label: "Learning modes" },
   { key: "institutions", label: "Institutions" },
-  { key: "integrations", label: "Integrations" },
+  { key: "payment_accounts", label: "Payment accounts" },
+  { key: "storage", label: "Cloud storage" },
+  { key: "email", label: "Email" },
+  { key: "messaging", label: "SMS and WhatsApp" },
+  { key: "tidycal", label: "TidyCal" },
+  { key: "fonepay", label: "Fonepay" },
+  { key: "orbitchat", label: "Orbit chat" },
+  { key: "workspaces", label: "Workspaces" },
+  { key: "organisation", label: "Organisation" },
+  { key: "lead-exports", label: "Lead exports" },
+  { key: "certificate", label: "Certificate" },
+  { key: "certificate-templates", label: "Certificate templates" },
 ];
+
+/** B2B has Sectors and calls statuses Stages; it has no learning modes or institutions. */
+const B2B_HIDDEN: Section[] = ["learning_modes", "institutions", "certificate-templates"];
+function sectionsFor(isB2B: boolean): { key: Section; label: string }[] {
+  if (!isB2B) return SECTIONS.filter((s) => s.key !== "sectors");
+  return SECTIONS.filter((s) => !B2B_HIDDEN.includes(s.key)).map((s) =>
+    s.key === "statuses" ? { ...s, label: "Stages" } : s,
+  );
+}
+
+type VocabSection = keyof typeof SETTINGS_VOCAB_MODELS;
+
+function isVocab(section: Section): section is VocabSection {
+  return section in SETTINGS_VOCAB_MODELS;
+}
+
+/** add / change / delete of a vocabulary section's model. */
+function vocabRights(section: VocabSection, hasPerm: (perm: string) => boolean) {
+  const [app, model] = SETTINGS_VOCAB_MODELS[section].split(".");
+  const [add, change, del] = crudPerms(app, model);
+  return { add: hasPerm(add), change: hasPerm(change), delete: hasPerm(del) };
+}
+
+/** The pages with one right each (frontend-permissions.md A3). Seeing and saving go together. */
+const PAGE_CAP: Partial<Record<Section, Capability>> = {
+  storage: "settings.storage",
+  email: "settings.email",
+  messaging: "settings.messaging",
+  tidycal: "settings.tidycal",
+  fonepay: "settings.fonepay",
+  orbitchat: "settings.orbitchat",
+  organisation: "settings.organisation",
+  certificate: "settings.certificates",
+  "lead-exports": "settings.lead_exports",
+  workspaces: "workspaces.manage",
+};
 
 /* ------------------------------------------------------------ field schema */
 
@@ -78,6 +160,8 @@ interface FieldDef {
   label: string;
   type: FieldType;
   required?: boolean;
+  /** Sent as null when left blank (unique fields that allow empty). */
+  nullable?: boolean;
   default?: unknown;
 }
 
@@ -93,6 +177,15 @@ interface EntityConfig {
 }
 
 const ENTITY: Partial<Record<Section, EntityConfig>> = {
+  sectors: {
+    label: "Sector",
+    fields: [
+      { key: "name", label: "Name", type: "text", required: true },
+      { key: "position", label: "Sort order", type: "number", default: 0 },
+      { key: "is_active", label: "Active", type: "bool", default: true },
+    ],
+    hooks: sectorHooks as never,
+  },
   sources: {
     label: "Source",
     fields: [
@@ -121,7 +214,7 @@ const ENTITY: Partial<Record<Section, EntityConfig>> = {
     hasColor: true,
     fields: [
       { key: "name", label: "Name", type: "text", required: true },
-      { key: "color", label: "Color", type: "color", default: "#2563eb" },
+      { key: "color", label: "Color", type: "color", required: true, default: "#2563eb" },
       { key: "sort_order", label: "Sort order", type: "number", default: 0 },
       { key: "is_final", label: "Final (terminal)", type: "bool", default: false },
       { key: "is_active", label: "Active", type: "bool", default: true },
@@ -133,7 +226,7 @@ const ENTITY: Partial<Record<Section, EntityConfig>> = {
     hasColor: true,
     fields: [
       { key: "name", label: "Name", type: "text", required: true },
-      { key: "color", label: "Color", type: "color", default: "#f59e0b" },
+      { key: "color", label: "Color", type: "color", required: true, default: "#f59e0b" },
       { key: "sort_order", label: "Sort order", type: "number", default: 0 },
       { key: "is_active", label: "Active", type: "bool", default: true },
     ],
@@ -144,7 +237,7 @@ const ENTITY: Partial<Record<Section, EntityConfig>> = {
     hasColor: true,
     fields: [
       { key: "name", label: "Name", type: "text", required: true },
-      { key: "color", label: "Color", type: "color", default: "#64748b" },
+      { key: "color", label: "Color", type: "color", required: true, default: "#64748b" },
       { key: "is_active", label: "Active", type: "bool", default: true },
     ],
     hooks: tagHooks as never,
@@ -153,7 +246,7 @@ const ENTITY: Partial<Record<Section, EntityConfig>> = {
     label: "Learning mode",
     fields: [
       { key: "name", label: "Name", type: "text", required: true },
-      { key: "code", label: "Code", type: "text", required: true },
+      { key: "code", label: "Code", type: "text", nullable: true },
       { key: "is_active", label: "Active", type: "bool", default: true },
     ],
     hooks: learningModeHooks as never,
@@ -162,12 +255,20 @@ const ENTITY: Partial<Record<Section, EntityConfig>> = {
     label: "Institution",
     fields: [
       { key: "name", label: "Name", type: "text", required: true },
-      { key: "code", label: "Code", type: "text", required: true },
+      { key: "code", label: "Code", type: "text", nullable: true },
       { key: "address", label: "Address", type: "text" },
       { key: "phone", label: "Phone", type: "text" },
       { key: "is_active", label: "Active", type: "bool", default: true },
     ],
     hooks: institutionHooks as never,
+  },
+  payment_accounts: {
+    label: "Account",
+    fields: [
+      { key: "name", label: "Name", type: "text", required: true },
+      { key: "is_active", label: "Active", type: "bool", default: true },
+    ],
+    hooks: paymentAccountHooks as never,
   },
 };
 
@@ -197,13 +298,13 @@ function EditorDialog({
   const update = cfg?.hooks.useUpdate();
   const [values, setValues] = useState<Record<string, unknown>>({});
 
-  // Seed defaults / existing row when the dialog opens.
-  const seed = () => {
-    if (!cfg) return;
+  // Fill in the defaults, or the row being edited, each time the dialog opens.
+  useEffect(() => {
+    if (!open || !cfg) return;
     const v: Record<string, unknown> = {};
     for (const f of cfg.fields) v[f.key] = row ? (row[f.key] ?? f.default ?? "") : (f.default ?? "");
     setValues(v);
-  };
+  }, [open, cfg, row]);
 
   if (!cfg) return null;
 
@@ -214,17 +315,20 @@ function EditorDialog({
         return;
       }
     }
+    const payload = { ...values };
+    for (const f of cfg!.fields) {
+      if (f.nullable && !String(payload[f.key] ?? "").trim()) payload[f.key] = null;
+    }
     const onSuccess = () => onClose();
-    if (row) update?.mutate({ id: row.id, payload: values } as never, { onSuccess });
-    else create?.mutate(values as never, { onSuccess });
+    if (row) update?.mutate({ id: row.id, payload } as never, { onSuccess });
+    else create?.mutate(payload as never, { onSuccess });
   }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (o) seed();
-        else onClose();
+        if (!o) onClose();
       }}
     >
       <DialogContent>
@@ -236,9 +340,12 @@ function EditorDialog({
         <div className="grid gap-4 py-2">
           {cfg.fields.map((f) => (
             <div key={f.key} className="grid gap-2">
-              <Label>
+              <Label required={f.required}>
                 {f.label}
-                {f.required && <span className="text-destructive ml-0.5">*</span>}
+                {/* Only a couple of these fields must be filled, so say which may be skipped. */}
+                {!f.required && f.type !== "bool" && (
+                  <span className="text-muted-foreground text-[11px] font-normal">Optional</span>
+                )}
               </Label>
               {f.type === "bool" ? (
                 <Switch
@@ -287,44 +394,6 @@ function EditorDialog({
   );
 }
 
-/* ------------------------------------------------------------- integrations */
-
-function OrbitChatSyncCard({ canManage }: { canManage: boolean }) {
-  const stateQ = useOrbitChatSyncState(canManage);
-  const update = useUpdateOrbitChatSync();
-  const state = stateQ.data;
-
-  return (
-    <div className="bg-surface-container-low flex items-start justify-between gap-4 rounded-lg border p-4">
-      <div className="min-w-0 space-y-1">
-        <div className="flex items-center gap-2">
-          <RefreshCcw className="text-brand size-4 shrink-0" />
-          <p className="text-sm font-semibold">OrbitChat lead sync</p>
-        </div>
-        <p className="text-muted-foreground text-xs">
-          Hourly automatic import of OrbitChat contacts as CRM leads. Toggling takes effect on the
-          next hourly tick — no restart needed.
-        </p>
-        <p className="text-muted-foreground text-xs">
-          Last sync:{" "}
-          {state?.last_sync_at ? (
-            formatDateTime(state.last_sync_at)
-          ) : stateQ.isLoading ? (
-            "…"
-          ) : (
-            "never"
-          )}
-        </p>
-      </div>
-      <Switch
-        disabled={!canManage || update.isPending}
-        checked={state?.is_enabled ?? false}
-        onCheckedChange={(checked) => update.mutate({ is_enabled: checked })}
-      />
-    </div>
-  );
-}
-
 /* -------------------------------------------------------------------- page */
 
 function RowItem({
@@ -332,18 +401,20 @@ function RowItem({
   meta,
   onEdit,
   onDelete,
-  canManage,
+  canEdit,
+  canDelete,
   locked,
 }: {
   row: Row;
   meta?: string;
   onEdit?: () => void;
   onDelete?: () => void;
-  canManage: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
   /** Backend-protected rows (e.g. protected lead sources) — delete is hidden. */
   locked?: boolean;
 }) {
-  const deletable = canManage && onDelete && !locked;
+  const deletable = canDelete && onDelete && !locked;
   return (
     <div className="bg-surface-container-low flex items-center justify-between gap-4 rounded-lg border p-3">
       <div className="flex min-w-0 items-center gap-2">
@@ -355,7 +426,7 @@ function RowItem({
       </div>
       <div className="flex items-center gap-1">
         {locked && (
-          <span className="bg-amber-500/10 text-amber-700 dark:text-amber-400 flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold">
+          <span className="bg-amber-500/10 text-amber-700 flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold">
             <Lock className="size-3" /> Protected
           </span>
         )}
@@ -364,12 +435,12 @@ function RowItem({
             "rounded-full px-2 py-0.5 text-xs font-semibold",
             row.is_active === false
               ? "bg-muted text-muted-foreground"
-              : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+              : "bg-emerald-500/10 text-emerald-700",
           )}
         >
           {row.is_active === false ? "Inactive" : "Active"}
         </span>
-        {canManage && onEdit && (
+        {canEdit && onEdit && (
           <Button size="icon" variant="ghost" className="size-8" onClick={onEdit}>
             <Pencil className="size-4" />
           </Button>
@@ -385,24 +456,42 @@ function RowItem({
 }
 
 export default function SettingsPage() {
-  const [section, setSection] = useState<Section>("sources");
-  const { source: dataSource } = useDataSource();
+  // ?section=tidycal opens that section (the Online counseling page links here).
+  const [searchParams] = useSearchParams();
+  const asked = searchParams.get("section");
+  // Cloud storage, SMS and WhatsApp, Workspaces and Organisation are shared; every other section is the open workspace's own.
+  const { workspace, workspaces, isB2B } = useWorkspace();
   const { can } = useRole();
-  const isApi = dataSource === "api";
-  const canManage = isApi && can("settings.view");
+  const { hasPerm } = useAuth();
+  // Certificate templates: admins, and anyone with a template right.
+  const canTemplates = useCertificateTemplateRights().canOpen;
+  // Each tab shows with its own right; vocabulary with any of add / change / delete of it.
+  const sections = sectionsFor(isB2B).filter((s) => {
+    if (s.key === "certificate-templates") return canTemplates;
+    if (isVocab(s.key)) return Object.values(vocabRights(s.key, hasPerm)).some(Boolean);
+    const cap = PAGE_CAP[s.key];
+    return cap ? can(cap) : false;
+  });
+  const [chosen, setSection] = useState<Section | null>(
+    sections.some((s) => s.key === asked) ? (asked as Section) : (sections[0]?.key ?? null),
+  );
+  // Rights can change while the page is open; fall back to the first tab still allowed.
+  const section: Section = sections.some((s) => s.key === chosen) ? chosen! : (sections[0]?.key ?? "sources");
+  const rights = isVocab(section) ? vocabRights(section, hasPerm) : { add: false, change: false, delete: false };
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
 
-  // Live lists (API path only).
-  const sourcesQ = useLeadSources(isApi);
-  const campaignsQ = useCampaigns(isApi);
-  const statusesQ = useLeadStatuses(isApi);
-  const prioritiesQ = useLeadPriorities(isApi);
-  const tagsQ = useLeadTags(isApi);
-  const learningModesQ = useLearningModes(isApi);
-  const institutionsQ = useInstitutions(isApi);
+  const sourcesQ = useLeadSources();
+  const campaignsQ = useCampaigns();
+  const statusesQ = useLeadStatuses();
+  const prioritiesQ = useLeadPriorities();
+  const tagsQ = useLeadTags();
+  const learningModesQ = useLearningModes();
+  const institutionsQ = useInstitutions();
+  const paymentAccountsQ = usePaymentAccounts();
+  const sectorsQ = useSectors(isB2B);
 
   // Call every remove hook unconditionally (rules of hooks), then select one.
   const removeSource = sourceHooks.useRemove();
@@ -412,6 +501,8 @@ export default function SettingsPage() {
   const removeTag = tagHooks.useRemove();
   const removeLearningMode = learningModeHooks.useRemove();
   const removeInstitution = institutionHooks.useRemove();
+  const removePaymentAccount = paymentAccountHooks.useRemove();
+  const removeSector = sectorHooks.useRemove();
   const REMOVE_BY_SECTION: Partial<Record<Section, typeof removeSource>> = {
     sources: removeSource,
     campaigns: removeCampaign,
@@ -420,10 +511,12 @@ export default function SettingsPage() {
     tags: removeTag,
     learning_modes: removeLearningMode,
     institutions: removeInstitution,
+    payment_accounts: removePaymentAccount,
+    sectors: removeSector,
   };
   const removeHook = REMOVE_BY_SECTION[section] ?? removeSource;
 
-  const heading = SECTIONS.find((s) => s.key === section)!.label;
+  const heading = (sections.find((s) => s.key === section) ?? sections[0])?.label ?? "Settings";
 
   function liveRows(): Row[] {
     switch (section) {
@@ -441,44 +534,47 @@ export default function SettingsPage() {
         return (learningModesQ.data?.results ?? []) as unknown as Row[];
       case "institutions":
         return (institutionsQ.data?.results ?? []) as unknown as Row[];
+      case "payment_accounts":
+        return (paymentAccountsQ.data?.results ?? []) as unknown as Row[];
+      case "sectors":
+        return (sectorsQ.data?.results ?? []) as unknown as Row[];
       default:
         return [];
     }
   }
 
-  function mockRows(): { name: string; meta?: string }[] {
-    switch (section) {
-      case "sources":
-        return LEAD_SOURCES.map((s) => ({ name: s.label, meta: s.value }));
-      case "statuses":
-        return LEAD_STATUSES.map((s) => ({ name: s.label, meta: `${s.category}${s.isTerminal ? " · terminal" : ""}` }));
-      case "priorities":
-        return LEAD_PRIORITIES.map((p) => ({ name: p.label, meta: p.description }));
-      case "types":
-        return LEAD_TYPES.map((t) => ({ name: t.label, meta: t.value }));
-      default:
-        return [];
-    }
-  }
-
-  const isTypes = section === "types";
-  const isIntegrations = section === "integrations";
-  const { user } = useAuth();
-  // OrbitChat sync-state is staff-only per the API guide.
-  const canManageIntegrations = isApi && !!user?.is_staff;
+  // Cloud storage, Email, SMS and WhatsApp, TidyCal, Fonepay, Orbit chat, Workspaces and Organisation have their own panels, not the list + editor.
+  const isSystem =
+    section === "storage" ||
+    section === "email" ||
+    section === "messaging" ||
+    section === "tidycal" ||
+    section === "fonepay" ||
+    section === "orbitchat" ||
+    section === "workspaces" ||
+    section === "organisation" ||
+    section === "lead-exports" ||
+    section === "certificate";
+  const shared =
+    section === "storage" ||
+    section === "messaging" ||
+    section === "workspaces" ||
+    section === "organisation" ||
+    section === "certificate";
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-brand font-mono text-[11px] font-bold tracking-wider uppercase">
-            System controls
-          </p>
-          <h1 className="font-headline mt-1 text-3xl font-semibold tracking-tight">Settings</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Settings</h1>
+            {workspaces.length > 1 && (
+              <Badge variant={shared ? "outline" : "brand"}>{shared ? "All workspaces" : workspace?.name}</Badge>
+            )}
+          </div>
+          <p className="font-general-sans mt-1 leading-5 text-[#4a5565]">
             Configure the CRM vocabulary — sources, campaigns, statuses, priorities, tags,
-            learning modes, and institutions.
-            {!isApi && " Switch the data source to Live to edit."}
+            learning modes, institutions and payment accounts.
           </p>
         </div>
       </div>
@@ -486,7 +582,7 @@ export default function SettingsPage() {
       <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
         <Card className="h-fit p-2">
           <div className="grid gap-1">
-            {SECTIONS.map((s) => (
+            {sections.map((s) => (
               <button
                 key={s.key}
                 type="button"
@@ -504,38 +600,48 @@ export default function SettingsPage() {
           </div>
         </Card>
 
-        {isIntegrations ? (
+        {sections.length === 0 ? (
           <Card>
-            <CardHeader>
-              <div>
-                <CardTitle className="text-base">{heading}</CardTitle>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  Third-party services that feed data into the CRM.
-                </p>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {canManageIntegrations ? (
-                <OrbitChatSyncCard canManage={canManageIntegrations} />
-              ) : (
-                <p className="text-muted-foreground py-8 text-center text-sm">
-                  Only administrators can manage integrations.
-                </p>
-              )}
+            <CardContent className="text-muted-foreground py-10 text-center text-sm">
+              You don't have the rights for any settings.
             </CardContent>
           </Card>
+        ) : section === "actions" ? (
+          <ActionsSettingsPanel canAdd={rights.add} canChange={rights.change} canDelete={rights.delete} />
+        ) : section === "certificate-templates" ? (
+          <CertificateTemplatesSettingsPanel />
+        ) : section === "automations" ? (
+          <AutomationsSettingsPanel />
+        ) : isSystem ? (
+          // Only tabs the user has the right for are listed, so the panel can show.
+          section === "storage" ? (
+            <StorageSettingsPanel />
+          ) : section === "organisation" ? (
+            <OrganisationSettingsPanel />
+          ) : section === "lead-exports" ? (
+            <LeadExportSettingsPanel />
+          ) : section === "certificate" ? (
+            <CertificateSettingsPanel />
+          ) : section === "workspaces" ? (
+            <WorkspacesSettingsPanel />
+          ) : section === "tidycal" ? (
+            <TidyCalSettingsPanel />
+          ) : section === "fonepay" ? (
+            <FonepaySettingsPanel />
+          ) : section === "messaging" ? (
+            <MessagingSettingsPanel />
+          ) : section === "orbitchat" ? (
+            <OrbitChatSettingsPanel />
+          ) : (
+            <EmailSettingsPanel />
+          )
         ) : (
           <Card>
             <CardHeader className="flex-row items-center justify-between">
               <div>
                 <CardTitle className="text-base">{heading}</CardTitle>
-                <p className="text-muted-foreground mt-1 text-xs">
-                  {isTypes
-                    ? "Fixed system enum — not editable."
-                    : "Controlled values reused across attribution, filtering, and reports."}
-                </p>
               </div>
-              {canManage && !isTypes && !isIntegrations && (
+              {rights.add && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -549,14 +655,19 @@ export default function SettingsPage() {
               )}
             </CardHeader>
             <CardContent className="space-y-2">
-              {isApi && !isTypes ? (
-                liveRows().length > 0 ? (
+              {liveRows().length > 0 ? (
                   liveRows().map((r) => (
                     <RowItem
                       key={r.id}
                       row={r}
-                      canManage={canManage}
+                      canEdit={rights.change}
+                      canDelete={rights.delete}
                       locked={r.is_protected === true}
+                      meta={
+                        section === "sectors"
+                          ? `${Number(r.lead_count ?? 0)} organization${Number(r.lead_count ?? 0) === 1 ? "" : "s"}`
+                          : undefined
+                      }
                       onEdit={() => {
                         setEditing(r);
                         setEditorOpen(true);
@@ -568,18 +679,14 @@ export default function SettingsPage() {
                   <p className="text-muted-foreground py-8 text-center text-sm">
                     No {heading.toLowerCase()} yet.
                   </p>
-                )
-              ) : (
-                mockRows().map((r, i) => (
-                  <RowItem key={i} row={{ id: i, name: r.name, is_active: true }} meta={r.meta} canManage={false} />
-                ))
-              )}
+                )}
             </CardContent>
           </Card>
         )}
       </div>
 
-      {!isTypes && !isIntegrations && (
+      {/* Actions and Automations have their own panels and editors. */}
+      {!isSystem && section !== "actions" && section !== "automations" && section !== "certificate-templates" && (
         <EditorDialog
           open={editorOpen}
           onClose={() => {
@@ -591,7 +698,24 @@ export default function SettingsPage() {
         />
       )}
 
-      <AlertDialog open={deleting != null} onOpenChange={(o) => !o && setDeleting(null)}>
+      {/* Lead sources can be held by leads, so deleting one offers to move them first. */}
+      <SourceDeleteDialog
+        source={section === "sources" && deleting ? (deleting as unknown as ApiLeadSource) : null}
+        sources={(sourcesQ.data?.results ?? []) as ApiLeadSource[]}
+        onClose={() => setDeleting(null)}
+      />
+
+      {/* A payment account can be held by payments, so deleting one moves them first. */}
+      <PaymentAccountDeleteDialog
+        account={section === "payment_accounts" && deleting ? (deleting as unknown as ApiPaymentAccount) : null}
+        accounts={(paymentAccountsQ.data?.results ?? []) as ApiPaymentAccount[]}
+        onClose={() => setDeleting(null)}
+      />
+
+      <AlertDialog
+        open={deleting != null && section !== "sources" && section !== "payment_accounts"}
+        onOpenChange={(o) => !o && setDeleting(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete "{deleting?.name}"?</AlertDialogTitle>

@@ -1,5 +1,7 @@
 import {
+  ArrowRightLeft,
   ArrowLeft,
+  Building2,
   CalendarPlus,
   Copy,
   GraduationCap,
@@ -9,11 +11,16 @@ import {
   PencilLine,
   Phone,
   PhoneCall,
+  Skull,
+  Undo2,
   UserPlus,
+  UserRound,
+  Wallet,
 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
+import { CopyText } from "@/components/copy-text";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -27,13 +34,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRole } from "@/context/role";
 import {
-  counselorName,
   EDUCATION_LEVELS,
   labelOf,
   LEARNING_MODES,
-  leadTypeLabel,
   SHIFTS,
-  sourceLabel,
 } from "@/data/lead-lookups";
 import {
   AlertDialog,
@@ -46,27 +50,40 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useDataSource } from "@/context/data-source";
-import { useCompleteFollowup } from "@/hooks/use-followups";
-import { useDeleteLead, useLead } from "@/hooks/use-leads";
+import { LeadPresence } from "@/components/live/presence";
+import { useShowLead } from "@/lib/live/presence";
+import { useBringBack, useDeleteLead, useLead } from "@/hooks/use-leads";
+import { useLeadMessageActions } from "@/hooks/use-lead-message-actions";
+import { EnquiriesPanel } from "@/pages/leads/components/enquiries-panel";
 import { EnrollmentsPanel, LeadPaymentsPanel } from "@/pages/leads/components/enrollments-panel";
-import { StudentFormDialog } from "@/pages/students/student-form-dialog";
 import {
   formatDate,
   formatDateTime,
+  formatDue,
   formatDuration,
-  formatNPR,
   formatPhone,
   initialsOf,
   isOverdue,
   relativeToToday,
+  splitFollowUp,
 } from "@/lib/leads-format";
+import { CompleteFollowUpDialog } from "@/pages/follow-ups/complete-follow-up-dialog";
+import { FollowUpOwnerButton } from "@/pages/follow-ups/follow-up-owner-button";
+import { LeadFollowUps } from "@/pages/follow-ups/lead-follow-ups";
+import { telHref, whatsappHref } from "@/lib/phone";
+import { PARKED_LABEL } from "@/lib/lead-parked";
 import { cn } from "@/lib/utils";
-import type { Activity, Lead, LeadCustomData } from "@/types/leads";
-import { ActivityTimeline } from "./components/activity-timeline";
+import type { Activity, LeadCustomData } from "@/types/leads";
+import { LeadTimeline } from "./components/lead-timeline";
+import { LeadTasks } from "@/components/tasks/lead-tasks";
+import { CounsellingSessionsPanel } from "@/pages/physical-counselling/sessions-panel";
+import { SheetRows } from "./components/sheet-rows";
+import { CallRecordingPlayer } from "./components/voice-notes";
 import { EditCallDialog } from "./components/edit-call-dialog";
 import { LeadActionDialogs, type LeadAction } from "./components/lead-action-dialogs";
-import { PriorityBadge, ScoreBar, StatusBadge } from "./components/lead-badges";
+import { OutcomeBadge, PriorityBadge, ScoreBar, StatusBadge, TagBadges } from "./components/lead-badges";
+import { LeadNotes } from "./components/lead-notes";
+import { SendSyllabusButton } from "./components/send-syllabus-button";
 
 /* --------------------------------------------- dynamic (JSONB) field render */
 
@@ -75,28 +92,28 @@ function dynamicRows(data: LeadCustomData): { label: string; value: string }[] {
   const push = (label: string, value: string | undefined | null) => {
     if (value != null && value !== "") rows.push({ label, value });
   };
-  push("Preferred Learning Mode", data.preferredLearningMode && labelOf(LEARNING_MODES, data.preferredLearningMode));
-  push("Preferred Shift", data.preferredShift && labelOf(SHIFTS, data.preferredShift));
-  push("Preferred Timing", data.preferredTiming);
-  push("Preferred Duration", data.preferredCourseDuration?.replace(/_/g, " "));
-  if (data.hasLaptop != null) push("Laptop Available", data.hasLaptop ? "Yes" : "No");
+  push("Preferred learning mode", data.preferredLearningMode && labelOf(LEARNING_MODES, data.preferredLearningMode));
+  push("Preferred shift", data.preferredShift && labelOf(SHIFTS, data.preferredShift));
+  push("Preferred timing", data.preferredTiming);
+  push("Preferred duration", data.preferredCourseDuration?.replace(/_/g, " "));
+  if (data.hasLaptop != null) push("Laptop available", data.hasLaptop ? "Yes" : "No");
   push("Institution", data.institutionName);
-  push("Education Level", data.educationLevel && labelOf(EDUCATION_LEVELS, data.educationLevel));
+  push("Education level", data.educationLevel && labelOf(EDUCATION_LEVELS, data.educationLevel));
   if (data.emergencyContact)
     push(
-      "Emergency Contact",
-      `${data.emergencyContact.name} (${data.emergencyContact.relationship}) · ${data.emergencyContact.phone}`,
+      "Emergency contact",
+      `${data.emergencyContact.name} (${data.emergencyContact.relationship}) · ${formatPhone(data.emergencyContact.phone)}`,
     );
-  if (data.referral) push("Referral Code", data.referral.code);
-  if (data.referral?.referredByName) push("Referred By", data.referral.referredByName);
-  push("Master Class Topic", data.masterClassTopic);
-  if (data.masterClassPreferredDate) push("Preferred Date", formatDate(data.masterClassPreferredDate));
-  push("Preferred Mode", data.masterClassPreferredMode && labelOf(LEARNING_MODES, data.masterClassPreferredMode));
+  if (data.referral) push("Referral code", data.referral.code);
+  if (data.referral?.referredByName) push("Referred by", data.referral.referredByName);
+  push("Master class topic", data.masterClassTopic);
+  if (data.masterClassPreferredDate) push("Preferred date", formatDate(data.masterClassPreferredDate));
+  push("Preferred mode", data.masterClassPreferredMode && labelOf(LEARNING_MODES, data.masterClassPreferredMode));
   push("Subject", data.inquirySubject);
   push("Category", data.inquiryCategory);
   push("Message", data.inquiryMessage);
   if (data.externalSource)
-    push("Ad Source", `${data.externalSource.platform}${data.externalSource.adName ? ` · ${data.externalSource.adName}` : ""}`);
+    push("Ad source", `${data.externalSource.platform}${data.externalSource.adName ? ` · ${data.externalSource.adName}` : ""}`);
   return rows;
 }
 
@@ -138,7 +155,7 @@ function Section({
 function Fact({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="bg-surface-container-low rounded-lg border p-3">
-      <p className="text-muted-foreground font-mono text-[11px] font-semibold tracking-wider uppercase">
+      <p className="text-xs font-medium text-neutral-500">
         {label}
       </p>
       <p className="mt-1 text-sm font-medium break-words">{value}</p>
@@ -151,35 +168,12 @@ function copy(text: string, label: string) {
   toast.success(`${label} copied`);
 }
 
-/** `tel:` link for the device dialer — keep digits and a leading +. */
-function telHref(phone: string | null | undefined): string {
-  if (!phone) return "#";
-  return `tel:${phone.replace(/[^0-9+]/g, "")}`;
-}
-
-/** wa.me link — bare 10-digit Nepal mobiles get the 977 country code. */
-function whatsappHref(phone: string | null | undefined): string {
-  if (!phone) return "#";
-  let d = phone.replace(/[^0-9]/g, "");
-  if (!d.startsWith("977") && d.length === 10) d = `977${d}`;
-  return `https://wa.me/${d}`;
-}
-
-const CALL_OUTCOME_TONE: Record<string, string> = {
-  interested: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
-  requested_counseling: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  follow_up_required: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  call_back_later: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-  no_answer: "bg-muted text-muted-foreground",
-  busy: "bg-muted text-muted-foreground",
-  not_interested: "bg-destructive/10 text-destructive",
-  wrong_number: "bg-destructive/10 text-destructive",
-};
-
 function CallHistory({
+  leadId,
   calls,
   onEdit,
 }: {
+  leadId: number;
   calls: Activity[];
   onEdit?: (c: Activity) => void;
 }) {
@@ -190,11 +184,12 @@ function CallHistory({
     <div className="overflow-x-auto">
       <table className="w-full min-w-[54rem] text-sm">
         <thead>
-          <tr className="text-muted-foreground border-b text-left font-mono text-[11px] tracking-wider uppercase">
+          <tr className="font-general-sans border-b text-left text-xs font-medium tracking-wide text-neutral-400 uppercase">
             <th className="py-2 pr-3 font-semibold">Timestamp</th>
             <th className="py-2 pr-3 font-semibold">Direction</th>
             <th className="py-2 pr-3 font-semibold">Caller</th>
             <th className="py-2 pr-3 font-semibold">Duration</th>
+            <th className="py-2 pr-3 font-semibold">Recording</th>
             <th className="py-2 pr-3 font-semibold">Outcome</th>
             <th className="py-2 pr-3 font-semibold">Notes</th>
             <th className="py-2 pr-3 font-semibold">Next action</th>
@@ -209,18 +204,18 @@ function CallHistory({
               <td className="py-2.5 pr-3 whitespace-nowrap">{c.performedBy}</td>
               <td className="py-2.5 pr-3 whitespace-nowrap">{formatDuration(c.durationSeconds)}</td>
               <td className="py-2.5 pr-3">
-                {c.outcome ? (
-                  <span
-                    className={cn(
-                      "rounded-full px-2 py-0.5 text-xs font-medium capitalize",
-                      CALL_OUTCOME_TONE[c.outcome] ?? "bg-muted text-muted-foreground",
-                    )}
-                  >
-                    {c.outcome.replace(/_/g, " ")}
-                  </span>
+                {c.recording && c.apiCallId != null ? (
+                  <CallRecordingPlayer leadId={leadId} callId={c.apiCallId} seconds={c.recording.durationSeconds} />
+                ) : c.recordingUrl ? (
+                  <a href={c.recordingUrl} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+                    Link
+                  </a>
                 ) : (
                   "—"
                 )}
+              </td>
+              <td className="py-2.5 pr-3">
+                {c.outcome ? <OutcomeBadge outcome={c.outcome} /> : "—"}
               </td>
               <td className="text-muted-foreground max-w-[18rem] py-2.5 pr-3">
                 {c.notes ? (
@@ -253,15 +248,6 @@ function CallHistory({
   );
 }
 
-/* ---------------------------------------------------------------- payments */
-
-function paymentSummary(lead: Lead) {
-  const agreed = lead.enrollment?.agreedAmount ?? 0;
-  const paid = lead.payments.filter((p) => p.status === "successful").reduce((s, p) => s + p.amount, 0);
-  const remaining = Math.max(0, agreed - paid);
-  return { agreed, paid, remaining, isFullPaid: agreed > 0 && remaining <= 0 };
-}
-
 /* ------------------------------------------------------------------- page */
 
 const TAB_ACTIVE =
@@ -269,36 +255,51 @@ const TAB_ACTIVE =
 
 export default function LeadDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { can } = useRole();
-  const { source } = useDataSource();
   const { lead, isLoading, notFound } = useLead(id);
+  useShowLead(id);
   const [action, setAction] = useState<LeadAction>(null);
+  const bringBack = useBringBack();
   const [editingCall, setEditingCall] = useState<Activity | null>(null);
-  const [convertOpen, setConvertOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const deleteLead = useDeleteLead();
-  const completeFollowup = useCompleteFollowup();
+  const [completing, setCompleting] = useState(false);
+  // Send SMS / Send WhatsApp through the CRM (the WhatsApp icon opens the user's own app).
+  const messages = useLeadMessageActions(lead?.apiId != null ? { id: lead.apiId, name: lead.fullName } : null);
 
   if (isLoading) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-6 w-32" />
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <Skeleton className="h-96 w-full rounded-2xl" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-96 w-full rounded-xl" />
       </div>
     );
   }
 
   if (notFound || !lead) {
+    // Opened from an enrollment (batch sheet, Dues) that is still here: the
+    // student moved to another workspace, and their enrollments stayed behind.
+    const fromEnrollment = searchParams.get("enrollment") != null;
     return (
       <div className="flex min-h-[50dvh] flex-col items-center justify-center gap-3 text-center">
-        <h1 className="font-headline text-xl font-semibold">Lead not found</h1>
+        <h1 className="text-xl font-semibold">
+          {fromEnrollment ? "This student moved to another workspace" : "Lead not found"}
+        </h1>
         <p className="text-muted-foreground text-sm">
-          The lead <span className="font-mono">{id}</span> could not be found.{" "}
-          {source === "api"
-            ? "It may have been deleted or the link is broken."
-            : "It doesn’t exist in the mock dataset."}
+          {fromEnrollment ? (
+            <>
+              Their enrollments, payments and invoices stay in this workspace. Open the student from the workspace
+              they moved to.
+            </>
+          ) : (
+            <>
+              The lead <span className="font-mono">{id}</span> could not be found.{" "}
+              It may have been deleted or the link is broken.
+            </>
+          )}
         </p>
         <Button variant="outline" asChild>
           <Link to="/leads">
@@ -312,9 +313,28 @@ export default function LeadDetailPage() {
   const primary = lead.courseInterests.find((c) => c.isPrimary) ?? lead.courseInterests[0];
   const additional = lead.courseInterests.filter((c) => !c.isPrimary);
   const dyn = dynamicRows(lead.customData);
-  const pay = paymentSummary(lead);
-  const nextFollowUp = lead.followUps.find((f) => f.status === "pending" || f.status === "overdue");
+  // The earliest open follow-up (the list comes newest first).
+  const nextFollowUp = lead.followUps
+    .filter((f) => f.status === "pending" || f.status === "overdue")
+    .sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime())[0];
   const calls = lead.activities.filter((a) => a.type === "call");
+  // Tabs follow the user's view rights.
+  const tabs = {
+    overview: true,
+    // Enquiries and the calls made about them, on one tab.
+    enquiries: lead.apiId != null && (can("enquiries.view") || can("calls.view")),
+    activity: true,
+    followups: can("followups.view"),
+    enrollment: can("enrollment.view"),
+    payments: can("payment.view"),
+    // The old Google Sheet's rows, every column.
+    sheet: lead.apiId != null && !!lead.sheetRowsCount,
+  };
+  // Old links: ?tab=history is now Activity, ?tab=calls is on Enquiries.
+  const OLD_TABS: Record<string, keyof typeof tabs> = { history: "activity", calls: "enquiries" };
+  const asked = searchParams.get("tab");
+  const askedTab = asked ? (OLD_TABS[asked] ?? (asked as keyof typeof tabs)) : null;
+  const firstTab = askedTab && tabs[askedTab] ? askedTab : "overview";
 
   return (
     <div className="space-y-6">
@@ -326,30 +346,52 @@ export default function LeadDetailPage() {
       <Card className="p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div className="flex items-start gap-4">
-            <span className="bg-brand-fixed-dim/25 text-brand-container flex size-16 shrink-0 items-center justify-center rounded-2xl text-xl font-bold">
-              {initialsOf(lead.fullName)}
+            <span className="bg-brand-fixed-dim/25 text-brand-container flex size-16 shrink-0 items-center justify-center rounded-xl text-xl font-bold">
+              {lead.name ? initialsOf(lead.name) : <UserRound className="size-7" />}
             </span>
             <div className="space-y-2">
-              <p className="text-brand font-mono text-[11px] font-bold tracking-wider uppercase">
-                Lead {lead.referenceNumber}
-              </p>
-              <h1 className="font-headline text-2xl font-semibold tracking-tight">{lead.fullName}</h1>
+              {/* No name: the heading is blank; the username shows below. */}
+              <h1 className={cn("text-2xl leading-8 font-semibold tracking-[-0.48px]", !lead.name && "sr-only")}>
+                {lead.name || lead.fullName}
+              </h1>
               <p className="text-muted-foreground text-sm">
-                {formatPhone(lead.primaryPhone)}
-                {primary && <> · {primary.courseName}</>}
+                {lead.primaryPhone && formatPhone(lead.primaryPhone)}
+                {lead.primaryPhone && lead.username && " · "}
+                {lead.username && <CopyText text={lead.username} label="Username" className="align-bottom" />}
+                {primary?.courseName && (lead.primaryPhone || lead.username ? " · " : "") + primary.courseName}
                 {lead.assignedTo && (
                   <>
                     {" "}
                     · Assigned to{" "}
                     <span className="text-foreground font-medium">
-                      {lead.assignedToName ?? counselorName(lead.assignedTo)}
+                      {lead.assignedToName ?? "Not yet assigned"}
                     </span>
                   </>
                 )}
               </p>
+              <LeadPresence leadId={lead.id} />
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <StatusBadge status={lead.status} name={lead.statusName} color={lead.statusColor} />
-                <PriorityBadge priority={lead.priority} name={lead.priorityName} color={lead.priorityColor} />
+                <StatusBadge name={lead.statusName} color={lead.statusColor} />
+                <PriorityBadge name={lead.priorityName} color={lead.priorityColor} />
+                <TagBadges tags={lead.tags} />
+                {lead.visitedOffice && (
+                  <Badge variant="brand">
+                    <Building2 /> Visited office
+                  </Badge>
+                )}
+                {lead.deadAt && (
+                  <Badge variant="destructive" title={[lead.deadByName, formatDateTime(lead.deadAt)].filter(Boolean).join(" · ")}>
+                    <Skull /> Dead lead · {lead.deadReason}
+                  </Badge>
+                )}
+                {lead.parkedAs && !lead.deadAt && (
+                  <Badge
+                    variant="warning"
+                    title={[lead.parkedByName, lead.parkedAt && formatDateTime(lead.parkedAt)].filter(Boolean).join(" · ")}
+                  >
+                    {PARKED_LABEL[lead.parkedAs]}
+                  </Badge>
+                )}
                 <ScoreBar score={lead.score} />
               </div>
             </div>
@@ -357,13 +399,14 @@ export default function LeadDetailPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Contact quick actions (moved out of the old Contact card) */}
+            {lead.primaryPhone && (
             <div className="flex items-center gap-1">
               <Button variant="outline" size="icon" title={`Call ${formatPhone(lead.primaryPhone)}`} asChild>
                 <a href={telHref(lead.primaryPhone)}>
                   <Phone />
                 </a>
               </Button>
-              <Button variant="outline" size="icon" title="Message on WhatsApp" asChild>
+              <Button aria-keyshortcuts="W" variant="outline" size="icon" title="Message on WhatsApp" asChild>
                 <a href={whatsappHref(lead.primaryPhone)} target="_blank" rel="noopener noreferrer">
                   <MessageCircle />
                 </a>
@@ -372,28 +415,58 @@ export default function LeadDetailPage() {
                 <Copy />
               </Button>
             </div>
+            )}
+            {can("email.send") && (
+              <Button aria-keyshortcuts="M" variant="outline" onClick={() => setAction("email")}>
+                <Mail /> Email
+              </Button>
+            )}
+            {can("email.send") && lead.email && lead.apiId != null && <SendSyllabusButton leadId={lead.apiId} />}
+            {messages.actions.map((a) => (
+              <Button
+                key={a.key}
+                variant="outline"
+                disabled={a.disabled}
+                title={a.disabled ? `You don't have the right to ${a.label.toLowerCase()}` : undefined}
+                onClick={a.onSelect}
+              >
+                {a.icon} {a.label}
+              </Button>
+            ))}
+            {messages.dialog}
             {can("leads.log_activity") && (
               <>
-                <Button variant="outline" onClick={() => setAction("log_call")}>
-                  <PhoneCall /> Log Call
+                <Button aria-keyshortcuts="C" variant="outline" onClick={() => setAction("log_call")}>
+                  <PhoneCall /> Log call
                 </Button>
-                <Button variant="outline" onClick={() => setAction("follow_up")}>
-                  <CalendarPlus /> Add Follow-up
+                <Button aria-keyshortcuts="F" variant="outline" onClick={() => setAction("follow_up")}>
+                  <CalendarPlus /> Add follow-up
                 </Button>
               </>
             )}
-            {source === "api" && !lead.isConverted && can("enrollment.manage") && (
-              <Button variant="outline" onClick={() => setConvertOpen(true)}>
-                <GraduationCap /> Convert
-              </Button>
-            )}
-            {source === "api" && lead.isConverted && (
+            {lead.isConverted && (
               <Badge variant="brand" className="gap-1">
                 <GraduationCap className="size-3.5" /> Already a student
               </Badge>
             )}
+            {lead.isConverted
+              ? can("payment.record") && (
+                  <Button aria-keyshortcuts="P" variant="outline" onClick={() => setAction("payment")}>
+                    <Wallet /> Record payment
+                  </Button>
+                )
+              : (can("enrollment.create") || can("enrollment.manage")) && (
+                  <Button aria-keyshortcuts="S" variant="outline" onClick={() => setAction("convert")}>
+                    <GraduationCap /> Convert to student
+                  </Button>
+                )}
+            {(lead.deadAt || lead.parkedAs) && can("leads.edit") && lead.apiId != null && (
+              <Button variant="outline" loading={bringBack.isPending} onClick={() => bringBack.mutate(lead.apiId as number)}>
+                <Undo2 /> Bring back
+              </Button>
+            )}
             {can("leads.edit") && (
-              <Button variant="brand" onClick={() => navigate(`/leads/${lead.id}/edit`)}>
+              <Button aria-keyshortcuts="E" variant="brand" onClick={() => navigate(`/leads/${lead.id}/edit`)}>
                 <PencilLine /> Edit
               </Button>
             )}
@@ -405,8 +478,10 @@ export default function LeadDetailPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {lead.email && (
-                  <DropdownMenuItem onSelect={() => toast.info("Email — prototype")}>
-                    <Mail /> Email
+                  <DropdownMenuItem asChild>
+                    <a href={`mailto:${lead.email}`}>
+                      <Mail /> Email
+                    </a>
                   </DropdownMenuItem>
                 )}
                 {can("leads.assign") && (
@@ -414,7 +489,18 @@ export default function LeadDetailPage() {
                     <UserPlus /> Assign
                   </DropdownMenuItem>
                 )}
-                {source === "api" && lead.apiId != null && can("leads.delete") && (
+                {can("leads.edit") && !lead.isConverted && !lead.deadAt && (
+                  <DropdownMenuItem onSelect={() => setAction("mark_dead")}>
+                    <Skull /> Move to Dead leads
+                  </DropdownMenuItem>
+                )}
+                {/* A student moves with the student right; the preview explains a lead it can't move. */}
+                {(lead.isConverted ? can("students.transfer") : can("leads.transfer")) && lead.apiId != null && (
+                  <DropdownMenuItem onSelect={() => setAction("transfer")}>
+                    <ArrowRightLeft /> Transfer to another workspace
+                  </DropdownMenuItem>
+                )}
+                {lead.apiId != null && can("leads.delete") && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
@@ -430,15 +516,25 @@ export default function LeadDetailPage() {
 
       {/* Unified record card: tab bar + all panels in one frame */}
       <Card className="gap-0 overflow-hidden py-0">
-        <Tabs defaultValue="overview">
+        <Tabs defaultValue={firstTab}>
           <TabsList className="h-auto w-full flex-wrap justify-start gap-1 rounded-none border-b bg-transparent p-2">
             <TabsTrigger value="overview" className={TAB_ACTIVE}>Overview</TabsTrigger>
+            {tabs.enquiries && (
+              <TabsTrigger value="enquiries" className={TAB_ACTIVE}>Enquiries</TabsTrigger>
+            )}
             <TabsTrigger value="activity" className={TAB_ACTIVE}>Activity</TabsTrigger>
-            <TabsTrigger value="calls" className={TAB_ACTIVE}>Calls</TabsTrigger>
-            <TabsTrigger value="followups" className={TAB_ACTIVE}>Follow-ups</TabsTrigger>
-            <TabsTrigger value="enrollment" className={TAB_ACTIVE}>Enrollment</TabsTrigger>
-            <TabsTrigger value="payments" className={TAB_ACTIVE}>Payments</TabsTrigger>
-            <TabsTrigger value="audit" className={TAB_ACTIVE}>Audit History</TabsTrigger>
+            {tabs.followups && (
+              <TabsTrigger value="followups" className={TAB_ACTIVE}>Follow-ups</TabsTrigger>
+            )}
+            {tabs.enrollment && (
+              <TabsTrigger value="enrollment" className={TAB_ACTIVE}>Enrollment</TabsTrigger>
+            )}
+            {tabs.payments && (
+              <TabsTrigger value="payments" className={TAB_ACTIVE}>Payments</TabsTrigger>
+            )}
+            {tabs.sheet && (
+              <TabsTrigger value="sheet" className={TAB_ACTIVE}>Sheet</TabsTrigger>
+            )}
           </TabsList>
 
           <div className="p-5">
@@ -448,14 +544,13 @@ export default function LeadDetailPage() {
               <div className="space-y-6">
                 <Section title="Lead details">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Fact label="Source" value={lead.sourceName ?? sourceLabel(lead.source)} />
+                    <Fact label="Source" value={lead.sourceName ?? "—"} />
                     <Fact label="Campaign" value={lead.campaign ?? "—"} />
-                    <Fact label="Lead type" value={lead.leadTypeName ?? leadTypeLabel(lead.leadType)} />
                     <Fact
                       label="Priority"
                       value={
                         lead.priority || lead.priorityName ? (
-                          <PriorityBadge priority={lead.priority} name={lead.priorityName} color={lead.priorityColor} />
+                          <PriorityBadge name={lead.priorityName} color={lead.priorityColor} />
                         ) : (
                           "—"
                         )
@@ -466,6 +561,7 @@ export default function LeadDetailPage() {
                       label="Last contacted"
                       value={lead.lastContactedAt ? formatDate(lead.lastContactedAt) : "—"}
                     />
+                    <Fact label="Visited office" value={lead.visitedOffice ? "Yes" : "No"} />
                     {lead.heardFrom && <Fact label="Heard from" value={lead.heardFrom} />}
                   </div>
                 </Section>
@@ -521,7 +617,8 @@ export default function LeadDetailPage() {
               <div className="space-y-6">
                 <Section title="Contact">
                   <div className="rounded-lg border px-3 py-1">
-                    <InfoRow label="Phone" value={formatPhone(lead.primaryPhone)} />
+                    <InfoRow label="Phone" value={lead.primaryPhone ? formatPhone(lead.primaryPhone) : "—"} />
+                    {lead.username && <InfoRow label="Username" value={lead.username} />}
                     {lead.secondaryPhone && (
                       <InfoRow label="Alt. phone" value={formatPhone(lead.secondaryPhone)} />
                     )}
@@ -537,6 +634,7 @@ export default function LeadDetailPage() {
                   </div>
                 </Section>
 
+                {tabs.followups && (
                 <Section title="Follow-up">
                   {nextFollowUp ? (
                     <div className="bg-surface-container-low rounded-lg border p-4">
@@ -548,29 +646,19 @@ export default function LeadDetailPage() {
                       >
                         {relativeToToday(nextFollowUp.dueAt)}
                       </p>
-                      <p className="text-muted-foreground text-xs">{formatDateTime(nextFollowUp.dueAt)}</p>
+                      <p className="text-muted-foreground text-xs">
+                        {[formatDue(nextFollowUp.dueAt), nextFollowUp.assignedTo].filter(Boolean).join(" · ")}
+                      </p>
                       <p className="mt-1 text-sm">{nextFollowUp.purpose}</p>
                       {can("leads.log_activity") && (
                         <div className="mt-3 flex gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={completeFollowup.isPending}
-                            onClick={() => {
-                              if (source === "api" && lead.apiId != null) {
-                                completeFollowup.mutate({
-                                  leadApiId: lead.apiId,
-                                  followupId: Number(nextFollowUp.id.replace(/\D/g, "")),
-                                });
-                              } else {
-                                toast.success("Follow-up completed", {
-                                  description: "Mock preview — not saved.",
-                                });
-                              }
-                            }}
-                          >
-                            Complete
-                          </Button>
+                          {can("followups.complete") && lead.apiId != null && (
+                            <FollowUpOwnerButton
+                              leadApiId={lead.apiId}
+                              followUp={nextFollowUp}
+                              onComplete={() => setCompleting(true)}
+                            />
+                          )}
                           <Button size="sm" variant="ghost" onClick={() => setAction("follow_up")}>
                             Reschedule
                           </Button>
@@ -581,41 +669,40 @@ export default function LeadDetailPage() {
                     <p className="text-muted-foreground text-sm">No follow-up scheduled.</p>
                   )}
                 </Section>
+                )}
 
-                <Section title="General notes">
-                  <p className="text-sm whitespace-pre-wrap">{lead.generalNotes || "No notes recorded."}</p>
+                {lead.apiId != null && <LeadTasks leadId={lead.apiId} leadName={lead.name} />}
+
+                {lead.apiId != null && (
+                  <CounsellingSessionsPanel
+                    leadId={lead.apiId}
+                    leadName={lead.name || lead.fullName}
+                    visited={lead.visitedOffice}
+                    converted={lead.isConverted}
+                  />
+                )}
+
+                <Section title="Notes">
+                  <LeadNotes lead={lead} heading={false} />
                 </Section>
               </div>
               </div>
             </TabsContent>
 
-            {/* Activity */}
-            <TabsContent value="activity">
-              <ActivityTimeline activities={lead.activities} />
+            {/* Activity: everything about the person, newest first */}
+            <TabsContent value="activity" className="space-y-6">
+              {lead.apiId != null && <LeadTimeline leadId={lead.apiId} />}
             </TabsContent>
 
-            {/* Calls */}
-            <TabsContent value="calls">
-              <Section
-                title="Call history"
-                action={
-                  can("leads.log_activity") && (
-                    <Button variant="outline" size="sm" onClick={() => setAction("log_call")}>
-                      <PhoneCall /> Log Call
-                    </Button>
-                  )
-                }
-              >
-                <CallHistory
-                  calls={calls}
-                  onEdit={
-                    source === "api" && can("leads.log_activity") ? setEditingCall : undefined
-                  }
-                />
-              </Section>
-            </TabsContent>
+            {/* The old Google Sheet's rows */}
+            {tabs.sheet && lead.apiId != null && (
+              <TabsContent value="sheet" className="max-w-3xl">
+                <SheetRows leadId={lead.apiId} />
+              </TabsContent>
+            )}
 
             {/* Follow-ups */}
+            {tabs.followups && (
             <TabsContent value="followups">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-muted-foreground text-sm">
@@ -623,179 +710,95 @@ export default function LeadDetailPage() {
                 </p>
                 {can("leads.log_activity") && (
                   <Button size="sm" variant="outline" onClick={() => setAction("follow_up")}>
-                    <CalendarPlus /> Add Follow-up
+                    <CalendarPlus /> Add follow-up
                   </Button>
                 )}
               </div>
-              {lead.followUps.length > 0 ? (
-                <ul className="divide-border divide-y">
-                  {lead.followUps.map((f) => (
-                    <li key={f.id} className="flex items-center justify-between gap-4 py-3">
-                      <div>
-                        <p className="text-sm font-medium">{f.purpose}</p>
-                        <p className="text-muted-foreground text-xs">
-                          {formatDateTime(f.dueAt)} · {f.assignedTo}
-                        </p>
-                      </div>
-                      <span
-                        className={cn(
-                          "rounded-full px-2.5 py-0.5 text-xs font-medium",
-                          f.status === "overdue"
-                            ? "bg-destructive/10 text-destructive"
-                            : "bg-brand-fixed-dim/20 text-brand-container",
-                        )}
-                      >
-                        {f.status}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+              {lead.apiId != null ? (
+                <LeadFollowUps leadApiId={lead.apiId} leadName={lead.fullName} />
               ) : (
                 <p className="text-muted-foreground py-8 text-center text-sm">No follow-ups scheduled.</p>
               )}
             </TabsContent>
+            )}
+
+            {/* Enquiries */}
+            {tabs.enquiries && lead.apiId != null && (
+              <TabsContent value="enquiries" className="space-y-8">
+                {can("enquiries.view") && <EnquiriesPanel leadId={lead.apiId} />}
+                {can("calls.view") && (
+                  <Section
+                    title="Calls"
+                    action={
+                      can("leads.log_activity") && (
+                        <Button variant="outline" size="sm" onClick={() => setAction("log_call")}>
+                          <PhoneCall /> Log call
+                        </Button>
+                      )
+                    }
+                  >
+                    <CallHistory
+                      leadId={lead.apiId}
+                      calls={calls}
+                      onEdit={can("leads.log_activity") ? setEditingCall : undefined}
+                    />
+                  </Section>
+                )}
+              </TabsContent>
+            )}
 
             {/* Enrollment */}
-            <TabsContent value="enrollment">
-              {source === "api" ? (
+            {tabs.enrollment && (
+              <TabsContent value="enrollment">
                 <EnrollmentsPanel
                   leadId={lead.apiId}
                   primaryCourseId={lead.primaryCourseId}
                   canManage={can("enrollment.manage")}
                 />
-              ) : lead.enrollment ? (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="font-headline text-lg font-semibold">{lead.enrollment.courseName}</p>
-                      <p className="text-muted-foreground text-sm">Batch {lead.enrollment.batch}</p>
-                    </div>
-                    <span className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 rounded-full px-3 py-1 text-xs font-medium capitalize">
-                      {lead.enrollment.status}
-                    </span>
-                  </div>
-                  <div className="grid gap-1 sm:grid-cols-2">
-                    <InfoRow label="Enrolled" value={formatDate(lead.enrollment.enrolledAt)} />
-                    <InfoRow label="Listed fee" value={formatNPR(lead.enrollment.listedFee)} />
-                    <InfoRow label="Standard discount" value={formatNPR(lead.enrollment.standardDiscount)} />
-                    <InfoRow label="Additional discount" value={formatNPR(lead.enrollment.additionalDiscount)} />
-                    <InfoRow label="Agreed amount" value={formatNPR(lead.enrollment.agreedAmount)} />
-                    <InfoRow label="Paid" value={formatNPR(pay.paid)} />
-                    <InfoRow label="Remaining" value={formatNPR(pay.remaining)} />
-                  </div>
-                  {lead.enrollment.remarks && (
-                    <p className="text-muted-foreground text-sm">{lead.enrollment.remarks}</p>
-                  )}
-                  {can("enrollment.manage") && (
-                    <div className="flex gap-2 pt-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => toast.info("Add payment — switch to Live to record")}
-                      >
-                        Add Payment
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="py-8 text-center">
-                  <p className="text-muted-foreground text-sm">This lead is not enrolled yet.</p>
-                  {can("enrollment.manage") && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="mt-3"
-                      onClick={() => toast.info("Create enrollment — switch to Live to create")}
-                    >
-                      Create Enrollment
-                    </Button>
-                  )}
-                </div>
-              )}
-            </TabsContent>
+              </TabsContent>
+            )}
 
             {/* Payments */}
-            <TabsContent value="payments">
-              {source === "api" ? (
-                <LeadPaymentsPanel leadId={lead.apiId} canManage={can("enrollment.manage")} />
-              ) : lead.payments.length > 0 ? (
-                <ul className="divide-border divide-y">
-                  {lead.payments.map((p) => (
-                    <li key={p.id} className="flex items-center justify-between gap-4 py-3">
-                      <div>
-                        <p className="text-sm font-medium">{formatNPR(p.amount)}</p>
-                        <p className="text-muted-foreground text-xs">
-                          {formatDate(p.paidAt)} · {p.method} · {p.reference ?? "—"} · by {p.receivedBy}
-                        </p>
-                      </div>
-                      <span className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 rounded-full px-2.5 py-0.5 text-xs font-medium capitalize">
-                        {p.status}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-muted-foreground py-8 text-center text-sm">No payments recorded.</p>
-              )}
-            </TabsContent>
-
-            {/* Audit */}
-            <TabsContent value="audit" className="grid gap-6 lg:grid-cols-2">
-              <Section title="Status history">
-                <ul className="space-y-3">
-                  {lead.statusHistory.map((h) => (
-                    <li key={h.id} className="text-sm">
-                      <p className="flex flex-wrap items-center gap-1">
-                        {h.from ? (
-                          <>
-                            <StatusBadge status={h.from} /> →
-                          </>
-                        ) : (
-                          "Created as "
-                        )}
-                        <StatusBadge status={h.to} />
-                      </p>
-                      <p className="text-muted-foreground text-xs">
-                        {formatDateTime(h.at)} · by {h.by}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-              </Section>
-              <Section title="Assignment history">
-                {lead.assignmentHistory.length > 0 ? (
-                  <ul className="space-y-3">
-                    {lead.assignmentHistory.map((h) => (
-                      <li key={h.id} className="text-sm">
-                        <p>
-                          {h.from ? counselorName(h.from) : "Unassigned"} →{" "}
-                          <span className="font-medium">{counselorName(h.to)}</span>
-                        </p>
-                        <p className="text-muted-foreground text-xs">
-                          {formatDateTime(h.at)} · by {h.by}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-muted-foreground text-sm">No assignment changes.</p>
-                )}
-              </Section>
-            </TabsContent>
+            {tabs.payments && (
+              <TabsContent value="payments">
+                <LeadPaymentsPanel leadId={lead.apiId} />
+              </TabsContent>
+            )}
           </div>
         </Tabs>
       </Card>
 
-      <LeadActionDialogs action={action} lead={lead} onClose={() => setAction(null)} />
-      {source === "api" && lead.apiId != null && (
+      <LeadActionDialogs
+        action={action}
+        lead={lead}
+        onClose={() => setAction(null)}
+        onMoved={() => navigate("/leads")}
+      />
+      <CompleteFollowUpDialog
+        open={completing && nextFollowUp != null}
+        onClose={() => setCompleting(false)}
+        target={
+          lead.apiId != null && nextFollowUp
+            ? {
+                leadApiId: lead.apiId,
+                followupId: Number(nextFollowUp.id.replace(/\D/g, "")),
+                leadName: lead.fullName,
+                purpose: nextFollowUp.purpose,
+                time: splitFollowUp(nextFollowUp.dueAt).time,
+                isConverted: lead.isConverted,
+                statusId: lead.statusId,
+                courseId: lead.primaryCourseId,
+              }
+            : null
+        }
+      />
+      {lead.apiId != null && (
         <EditCallDialog
           leadId={lead.apiId}
           call={editingCall}
           onClose={() => setEditingCall(null)}
         />
       )}
-      <StudentFormDialog open={convertOpen} onClose={() => setConvertOpen(false)} fromLead={lead} />
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>

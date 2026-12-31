@@ -1,13 +1,14 @@
 /**
  * Maps backend wire types (`types/leads-api.ts`) to the rich UI model
- * (`types/leads.ts`) so the existing components render live data unchanged.
+ * (`types/leads.ts`) that the components render.
  *
- * Live leads carry admin-defined status/priority as `*Name`/`*Color` display
+ * Leads carry admin-defined status/priority as `*Name`/`*Color` display
  * fields (the badges read those); the fixed-code fields are placeholders and
- * unused on the API path. Fields the BE doesn't provide yet (custom data,
+ * unused. Fields the BE doesn't provide yet (custom data,
  * multi-course, enrollment, payments) come back empty — see lead-additional.md.
  */
 
+import { formatPhone } from "@/lib/leads-format";
 import type {
   Activity,
   ActivityType,
@@ -17,7 +18,6 @@ import type {
   Lead,
   LeadCustomData,
   LeadListItem,
-  LeadTypeCode,
   Payment,
 } from "@/types/leads";
 import type {
@@ -27,32 +27,10 @@ import type {
   ApiLead,
   ApiLeadActivity,
   ApiLeadCall,
-  ApiLeadType,
   ApiPayment,
 } from "@/types/leads-api";
 
 /* ------------------------------------------------------------ enum mapping */
-
-const API_TO_UI_TYPE: Record<ApiLeadType, LeadTypeCode> = {
-  course_inquiry: "course_inquiry",
-  master_class: "master_class_inquiry",
-  corporate: "corporate_inquiry",
-  general_inquiry: "general_inquiry",
-};
-
-const UI_TO_API_TYPE: Record<LeadTypeCode, ApiLeadType> = {
-  course_inquiry: "course_inquiry",
-  master_class_inquiry: "master_class",
-  corporate_inquiry: "corporate",
-  general_inquiry: "general_inquiry",
-};
-
-export const uiLeadTypeToApi = (t: LeadTypeCode): ApiLeadType => UI_TO_API_TYPE[t];
-
-/** BE `lead_type` may be a numeric FK id (live) or a string enum (legacy). */
-function uiLeadTypeFromApi(v: ApiLead["lead_type"]): LeadTypeCode {
-  return typeof v === "string" ? (API_TO_UI_TYPE[v] ?? "general_inquiry") : "general_inquiry";
-}
 
 const ACTIVITY_TYPE_MAP: Record<string, ActivityType> = {
   call: "call",
@@ -165,7 +143,7 @@ export function adaptApiPayment(p: ApiPayment): Payment {
     id: `pay-${p.id}`,
     amount: Number(p.amount),
     paidAt: p.payment_date,
-    method: p.payment_method,
+    method: p.account_name || p.payment_method || "",
     reference: p.transaction_reference ?? undefined,
     status: p.status,
     receivedBy: p.received_by_name ?? "—",
@@ -175,21 +153,27 @@ export function adaptApiPayment(p: ApiPayment): Payment {
 
 /* --------------------------------------------------------------- adapters */
 
+/** A lead needs one of name, username and phone; show the first one it has. */
+export function leadDisplayName(api: Pick<ApiLead, "id" | "full_name" | "username" | "phone" | "reference_number">) {
+  return api.full_name || api.username || (api.phone && formatPhone(api.phone)) || api.reference_number || `#${api.id}`;
+}
+
 export function adaptApiLeadToListItem(api: ApiLead): LeadListItem {
   return {
     id: String(api.id),
     apiId: api.id,
     referenceNumber: api.reference_number || `#${api.id}`,
-    fullName: api.full_name,
+    fullName: leadDisplayName(api),
+    name: api.full_name ?? "",
+    username: api.username ?? undefined,
     primaryPhone: api.phone,
+    secondaryPhone: api.secondary_phone ?? undefined,
     email: api.email ?? undefined,
-    leadType: uiLeadTypeFromApi(api.lead_type),
-    leadTypeName: api.lead_type_name,
     source: "manual_entry",
     sourceName: api.source_name,
     campaign: api.campaign_name ?? undefined,
-    primaryCourse: api.primary_course_name ?? undefined,
-    primaryCourseId: api.primary_course != null ? String(api.primary_course) : undefined,
+    primaryCourse: api.primary_course?.name,
+    primaryCourseId: api.primary_course ? String(api.primary_course.id) : undefined,
     status: "new",
     statusName: api.status_name,
     statusColor: api.status_color,
@@ -203,6 +187,27 @@ export function adaptApiLeadToListItem(api: ApiLead): LeadListItem {
     createdAt: api.created_at,
     isArchived: api.is_archived ?? false,
     isConverted: api.is_converted,
+    respondedAt: api.responded_at ?? undefined,
+    deadAt: api.dead_at ?? undefined,
+    deadReason: api.dead_reason || undefined,
+    parkedAs: api.parked_as || undefined,
+    parkedAt: api.parked_at ?? undefined,
+    parkedByName: api.parked_by_name ?? undefined,
+    actionName: api.action_name ?? undefined,
+    lastCallAt: api.last_call_at ?? undefined,
+    lastCallOutcome: api.last_call_outcome ?? undefined,
+    callsCount: api.calls_count ?? 0,
+    lastActivityAt: api.last_activity_at ?? undefined,
+    lastActivityType: api.last_activity_type ?? undefined,
+    tags: api.tag_list ?? [],
+    lastActivityDetail: api.last_activity_detail ?? undefined,
+    statusId: api.status,
+    manual: api.created_by != null && !api.custom_data?.import_file,
+    origin: api.origin,
+    joinType: api.join_type,
+    otjPartnerName: api.otj?.[0]?.partner_name,
+    otjBatchName: api.otj?.[0]?.otj_batch_name,
+    nextBatch: api.next_batch ?? undefined,
   };
 }
 
@@ -212,19 +217,24 @@ export function adaptApiLead(api: ApiLead): Lead {
     id: String(api.id),
     apiId: api.id,
     referenceNumber: api.reference_number || `#${api.id}`,
-    fullName: api.full_name,
+    fullName: leadDisplayName(api),
+    name: api.full_name ?? "",
+    username: api.username ?? undefined,
     primaryPhone: api.phone,
     secondaryPhone: api.secondary_phone ?? undefined,
     email: api.email ?? undefined,
     address: api.address ?? undefined,
     landmark: api.landmark ?? undefined,
     heardFrom: api.heard_from ?? undefined,
+    visitedOffice: api.visited_office ?? false,
+    origin: api.origin,
+    joinType: api.join_type,
+    otj: api.otj ?? [],
+    createdByName: api.created_by_name ?? undefined,
     provinceId: api.province ?? null,
     provinceName: api.province_name,
     cityId: api.city ?? null,
     cityName: api.city_name,
-    leadType: uiLeadTypeFromApi(api.lead_type),
-    leadTypeName: api.lead_type_name,
     source: "manual_entry",
     sourceName: api.source_name,
     campaign: api.campaign_name ?? undefined,
@@ -236,13 +246,12 @@ export function adaptApiLead(api: ApiLead): Lead {
     score: api.lead_score ?? 0,
     assignedTo: api.assigned_counselor != null ? String(api.assigned_counselor) : null,
     assignedToName: api.assigned_counselor_name,
-    branchName: api.branch_name,
     courseInterests:
-      api.primary_course != null
+      api.primary_course
         ? [
             {
-              courseId: String(api.primary_course),
-              courseName: api.primary_course_name ?? "Course",
+              courseId: String(api.primary_course.id),
+              courseName: api.primary_course.name,
               isPrimary: true,
               interestLevel: "high",
             },
@@ -256,16 +265,24 @@ export function adaptApiLead(api: ApiLead): Lead {
     nextFollowUpAt: api.next_followup_at ?? undefined,
     closedAt: api.converted_at ?? undefined,
     isArchived: api.is_archived ?? false,
+    deadAt: api.dead_at ?? undefined,
+    deadReason: api.dead_reason || undefined,
+    deadByName: api.dead_by_name ?? undefined,
+    parkedAs: api.parked_as || undefined,
+    parkedAt: api.parked_at ?? undefined,
+    parkedByName: api.parked_by_name ?? undefined,
+    actionId: api.action ?? undefined,
+    onLedger: api.on_ledger ?? false,
+    sheetRowsCount: api.sheet_rows_count ?? 0,
     isConverted: api.is_converted,
     expectedRevenue: api.expected_revenue != null ? Number(api.expected_revenue) : null,
     statusId: api.status,
     priorityId: api.priority,
     sourceId: api.source,
     campaignId: api.campaign,
-    branchId: api.branch,
-    primaryCourseId: api.primary_course,
-    leadTypeId: typeof api.lead_type === "number" ? api.lead_type : null,
+    primaryCourseId: api.primary_course?.id ?? null,
     tagIds: api.tags ?? [],
+    tags: api.tag_list ?? [],
     sourceSheet: "API",
     activities: [],
     followUps: [],
@@ -276,7 +293,7 @@ export function adaptApiLead(api: ApiLead): Lead {
 }
 
 export function adaptApiCall(c: ApiLeadCall): Activity {
-  const dir = c.direction === "inbound" ? "Inbound" : "Outbound";
+  const dir = c.direction === "inbound" ? "Inbound" : c.direction === "whatsapp" ? "WhatsApp" : "Outbound";
   return {
     id: `call-${c.id}`,
     /** Backend LeadCall id — used by the edit-call dialog to PATCH. */
@@ -290,6 +307,13 @@ export function adaptApiCall(c: ApiLeadCall): Activity {
     outcome: (c.outcome as Activity["outcome"]) ?? undefined,
     durationSeconds: c.duration_seconds ?? undefined,
     recordingUrl: c.recording_url ?? undefined,
+    recording: c.recording
+      ? {
+          id: c.recording.id,
+          durationSeconds: c.recording.duration_seconds,
+          createdBy: c.recording.created_by,
+        }
+      : undefined,
     notes: c.notes ?? undefined,
     nextAction: c.next_action ?? undefined,
     followUpAt: c.next_followup_at ?? undefined,
@@ -301,7 +325,7 @@ export function adaptApiActivity(a: ApiLeadActivity): Activity {
     id: `act-${a.id}`,
     type: ACTIVITY_TYPE_MAP[a.activity_type] ?? "note",
     at: a.activity_at,
-    performedBy: a.created_by_name ?? "—",
+    performedBy: a.performed_by_name ?? a.created_by_name ?? "—",
     title: a.title,
     notes: a.description ?? undefined,
   };
@@ -314,6 +338,7 @@ export function adaptApiFollowup(f: ApiFollowup): FollowUp {
     dueAt: f.scheduled_at,
     purpose: f.purpose ?? "Follow up",
     assignedTo: f.assigned_to_name ?? "—",
+    assignedToId: f.assigned_to ?? null,
     status: status as FollowUp["status"],
   };
 }

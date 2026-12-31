@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -31,9 +32,12 @@ interface FormState {
   course_type: CourseType;
   name: string;
   full_amount: string;
+  jrp_amount: string;
   one_time_payment_discount: string;
   syllabus: string;
   remarks: string;
+  certificate_text: string;
+  is_coding: boolean;
   categories: number[];
 }
 
@@ -41,9 +45,12 @@ const emptyForm: FormState = {
   course_type: "course",
   name: "",
   full_amount: "",
+  jrp_amount: "",
   one_time_payment_discount: "",
   syllabus: "",
   remarks: "",
+  certificate_text: "",
+  is_coding: false,
   categories: [],
 };
 
@@ -52,9 +59,12 @@ function toForm(course: Course): FormState {
     course_type: course.course_type,
     name: course.name,
     full_amount: course.full_amount,
+    jrp_amount: course.jrp_amount ?? "",
     one_time_payment_discount: course.one_time_payment_discount ?? "",
     syllabus: course.syllabus ?? "",
     remarks: course.remarks ?? "",
+    certificate_text: course.certificate_text ?? "",
+    is_coding: course.is_coding ?? false,
     categories: course.categories ?? [],
   };
 }
@@ -74,6 +84,7 @@ export function CourseFormDialog({
   const update = useUpdateCourse();
   const categoriesQ = useCourseCategories(open);
   const busy = create.isPending || update.isPending;
+  const jrpError = form.jrp_amount !== "" && Number(form.jrp_amount) < 0 ? "A price can't be below 0." : null;
 
   useEffect(() => {
     if (open) setForm(course ? toForm(course) : emptyForm);
@@ -94,9 +105,13 @@ export function CourseFormDialog({
       course_type: form.course_type,
       name: form.name,
       full_amount: form.full_amount,
+      // Blank = the course takes no JRP students.
+      jrp_amount: form.jrp_amount.trim() === "" ? null : form.jrp_amount,
       one_time_payment_discount: form.one_time_payment_discount || undefined,
       syllabus: form.syllabus || undefined,
       remarks: form.remarks || undefined,
+      certificate_text: form.certificate_text.trim(),
+      is_coding: form.is_coding,
       categories: form.categories,
     };
     if (isEdit) {
@@ -111,11 +126,7 @@ export function CourseFormDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{isEdit ? `Edit ${course.name}` : "Create course"}</DialogTitle>
-          <DialogDescription>
-            {isEdit
-              ? "Update pricing, syllabus, or remarks."
-              : "Name, type, and full amount are required."}
-          </DialogDescription>
+          {isEdit && <DialogDescription>Update pricing, syllabus, or remarks.</DialogDescription>}
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -130,7 +141,7 @@ export function CourseFormDialog({
               />
             </div>
             <div className="space-y-2">
-              <Label required>Type</Label>
+              <Label>Type</Label>
               <Select
                 value={form.course_type}
                 onValueChange={(v) => set("course_type", v as CourseType)}
@@ -159,6 +170,36 @@ export function CourseFormDialog({
                 value={form.full_amount}
                 onChange={(e) => set("full_amount", e.target.value)}
               />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="course-jrp">JRP price (NPR)</Label>
+                {Number(form.full_amount) > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-brand -my-1 h-6 px-2 text-xs"
+                    onClick={() => set("jrp_amount", String(Math.round(Number(form.full_amount) * 3 * 100) / 100))}
+                  >
+                    3× normal
+                  </Button>
+                )}
+              </div>
+              <Input
+                id="course-jrp"
+                type="number"
+                min={0}
+                step="0.01"
+                placeholder="Not offered"
+                value={form.jrp_amount}
+                onChange={(e) => set("jrp_amount", e.target.value)}
+              />
+              {jrpError ? (
+                <p className="text-destructive text-xs">{jrpError}</p>
+              ) : (
+                <p className="text-muted-foreground text-xs">What Job Ready Program students pay. Blank: no JRP students.</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="course-discount">One-time payment discount (NPR)</Label>
@@ -191,6 +232,20 @@ export function CourseFormDialog({
                 onChange={(e) => set("remarks", e.target.value)}
               />
             </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="course-certificate-text">Certificate text</Label>
+              <Textarea
+                id="course-certificate-text"
+                rows={3}
+                placeholder="With **120 hours** of training over **2 months**, the recipient is equipped to …"
+                value={form.certificate_text}
+                onChange={(e) => set("certificate_text", e.target.value)}
+              />
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-md border p-2 text-sm sm:col-span-2">
+              <Checkbox checked={form.is_coding} onCheckedChange={(checked) => set("is_coding", checked === true)} />
+              Coding course
+            </label>
             {categoriesQ.data && categoriesQ.data.results.length > 0 && (
               <div className="space-y-2 sm:col-span-2">
                 <Label>Categories</Label>
@@ -215,7 +270,7 @@ export function CourseFormDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="brand" disabled={busy}>
+            <Button type="submit" variant="brand" disabled={busy || !!jrpError}>
               {busy ? "Saving…" : isEdit ? "Save changes" : "Create course"}
             </Button>
           </DialogFooter>

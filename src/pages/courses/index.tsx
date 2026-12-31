@@ -97,37 +97,37 @@ export default function CoursesPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-headline text-3xl font-semibold tracking-tight">Courses</h1>
-          <p className="text-muted-foreground mt-1 text-sm">
+          <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Courses</h1>
+          <p className="font-general-sans mt-1 leading-5 text-[#4a5565]">
             {data ? `${data.count} offering${data.count === 1 ? "" : "s"}` : "Course offerings"}{" "}
             across courses, master classes, and job-ready programs.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {canAdd && (
-            <Button
+            <Button aria-keyshortcuts="N"
               variant="brand"
               onClick={() => {
                 setEditing(null);
                 setFormOpen(true);
               }}
             >
-              <Plus /> Add New Course
+              <Plus /> Add new course
             </Button>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline">Manage Setup</Button>
+              <Button variant="outline">Manage setup</Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setCategoriesOpen(true)}>
-                Manage Categories
+                Manage categories
               </DropdownMenuItem>
-              <NavLink to="/courses/batches">
-                <DropdownMenuItem>Manage Time Slots</DropdownMenuItem>
+              <NavLink to="/batches/shifts">
+                <DropdownMenuItem>Manage shifts</DropdownMenuItem>
               </NavLink>
-              <NavLink to="/courses/course-batches">
-                <DropdownMenuItem>Manage Course Batches</DropdownMenuItem>
+              <NavLink to="/batches">
+                <DropdownMenuItem>Manage course batches</DropdownMenuItem>
               </NavLink>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -155,20 +155,21 @@ export default function CoursesPage() {
           <Search className="text-muted-foreground absolute top-2.5 left-3 size-4" />
           <Input
             placeholder="Search name, remarks..."
-            className="rounded-full pl-9"
+            className="pl-9"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
       </div>
 
-      <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_3px_0_rgba(0,0,0,0.05),0_1px_2px_-1px_rgba(0,0,0,0.05)]">
+      <div className="bg-card overflow-hidden rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Type</TableHead>
               <TableHead>Full amount</TableHead>
+              <TableHead>JRP price</TableHead>
               <TableHead>One-time discount</TableHead>
               <TableHead>Syllabus</TableHead>
               <TableHead className="w-10" />
@@ -178,14 +179,14 @@ export default function CoursesPage() {
             {isLoading &&
               Array.from({ length: 5 }).map((_, i) => (
                 <TableRow key={i}>
-                  <TableCell colSpan={6}>
+                  <TableCell colSpan={7}>
                     <Skeleton className="h-6 w-full" />
                   </TableCell>
                 </TableRow>
               ))}
             {!isLoading && rows.length === 0 && (
               <TableRow>
-                <TableCell colSpan={6} className="text-muted-foreground py-10 text-center">
+                <TableCell colSpan={7} className="text-muted-foreground py-10 text-center">
                   No courses found.
                 </TableCell>
               </TableRow>
@@ -211,6 +212,9 @@ export default function CoursesPage() {
                   <Badge variant="secondary">{TYPE_BADGE[c.course_type]}</Badge>
                 </TableCell>
                 <TableCell className="font-medium">{formatMoney(c.full_amount)}</TableCell>
+                <TableCell className={c.jrp_amount ? "font-medium" : "text-muted-foreground"}>
+                  {formatMoney(c.jrp_amount ?? null)}
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   {formatMoney(c.one_time_payment_discount)}
                 </TableCell>
@@ -267,7 +271,7 @@ export default function CoursesPage() {
               Showing {rows.length} of {data.count} courses
             </span>
             <div className="flex items-center gap-2">
-              <Button
+              <Button aria-keyshortcuts="[" aria-label="Previous page"
                 variant="ghost"
                 size="icon"
                 disabled={page <= 1}
@@ -275,7 +279,7 @@ export default function CoursesPage() {
               >
                 <ChevronLeft />
               </Button>
-              <Button
+              <Button aria-keyshortcuts="]" aria-label="Next page"
                 variant="ghost"
                 size="icon"
                 disabled={page >= totalPages}

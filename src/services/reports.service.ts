@@ -1,9 +1,16 @@
 import { api } from "@/lib/api";
+import type { AgentDetailReport, AgentReportParams, AgentSalesReport } from "@/types/agents";
 import type {
+  BatchProfitParams,
+  BatchProfitReport,
   ConversionReport,
   CounselorPerformanceParams,
   CounselorPerformanceReport,
   DimensionReport,
+  DueInMonthParams,
+  DueInMonthReport,
+  EnquiryFunnelParams,
+  EnquiryFunnelReport,
   EnrollmentsReport,
   EnrollmentsReportParams,
   LeadTrendParams,
@@ -13,6 +20,8 @@ import type {
   OverviewReport,
   ReportBaseParams,
   RevenueReport,
+  WhoOwesParams,
+  WhoOwesReport,
 } from "@/types/reports-api";
 
 /** Serializes report params, dropping empty values. */
@@ -23,6 +32,46 @@ function clean(params: object) {
 }
 
 export const reportsService = {
+  /** Every agent: leads held, sales, money in, refunds and money owed. */
+  async agents(params: AgentReportParams) {
+    const { data } = await api.get<AgentSalesReport>("/reports/agents/", { params: clean(params) });
+    return data;
+  },
+
+  /** One agent (an id, or "none" for sales with no agent). */
+  async agent(agent: number | "none", params: AgentReportParams) {
+    const { data } = await api.get<AgentDetailReport>(`/reports/agents/${agent}/`, {
+      params: clean(params),
+    });
+    return data;
+  },
+
+  /** Where enquiries die: how far enquiries got, and why the lost ones were lost. */
+  async enquiryFunnel(params: EnquiryFunnelParams) {
+    const { data } = await api.get<EnquiryFunnelReport>("/reports/enquiry-funnel/", {
+      params: clean(params),
+    });
+    return data;
+  },
+  /** Each batch's fees, collected, owed, costs and profit, newest first. */
+  async batchProfit(params: BatchProfitParams) {
+    const { data } = await api.get<BatchProfitReport>("/reports/batch-profit/", {
+      params: clean(params),
+    });
+    return data;
+  },
+  /** Every student who owes money, most late first. */
+  async whoOwes(params: WhoOwesParams) {
+    const { data } = await api.get<WhoOwesReport>("/reports/who-owes/", { params: clean(params) });
+    return data;
+  },
+  /** Unpaid parts due in a month (next month by default). */
+  async dueInMonth(params: DueInMonthParams) {
+    const { data } = await api.get<DueInMonthReport>("/reports/due-in-month/", {
+      params: clean(params),
+    });
+    return data;
+  },
   async names() {
     const { data } = await api.get<{ available_reports: string[] }>("/reports/");
     return data.available_reports;
@@ -41,22 +90,6 @@ export const reportsService = {
   bySource(params: ReportBaseParams = {}) {
     return api
       .get<DimensionReport<LeadsByNamedDimensionRow>>("/reports/leads-by-source/", {
-        params: clean(params),
-      })
-      .then((r) => r.data);
-  },
-
-  byType(params: ReportBaseParams = {}) {
-    return api
-      .get<DimensionReport<LeadsByNamedDimensionRow>>("/reports/leads-by-type/", {
-        params: clean(params),
-      })
-      .then((r) => r.data);
-  },
-
-  byBranch(params: ReportBaseParams = {}) {
-    return api
-      .get<DimensionReport<LeadsByNamedDimensionRow>>("/reports/leads-by-branch/", {
         params: clean(params),
       })
       .then((r) => r.data);

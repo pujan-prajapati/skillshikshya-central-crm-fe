@@ -1,150 +1,89 @@
-import { KeyRound, LogOut, Menu, Moon, Plus, Search, Sun } from "lucide-react";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ChangePasswordDialog } from "@/components/layout/change-password-dialog";
+import { Moon, Plus, Sun, TextAlignStart } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { Logo } from "@/components/layout/logo";
 import { NotificationBell } from "@/components/layout/notification-bell";
-import { RoleSwitcher } from "@/components/layout/role-switcher";
+import { LiveDot } from "@/components/live/live-dot";
+import { SendingChip } from "@/components/messages/message-host";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/context/auth";
-import { useDataSource } from "@/context/data-source";
-import { cn } from "@/lib/utils";
+import { useRole } from "@/context/role";
+import { useWorkspace } from "@/context/workspace";
 import { useTheme } from "@/lib/use-theme";
+import { QuickAddLeadDialog } from "@/pages/leads/components/quick-add-lead-dialog";
+import { OrganizationFormDialog } from "@/pages/organizations/organization-form-dialog";
 
+function greeting(hour: number) {
+  if (hour >= 5 && hour < 12) return "Good morning";
+  if (hour >= 12 && hour < 17) return "Good afternoon";
+  return "Good evening";
+}
+
+/** The header on the page background: the greeting on the left, the date and actions on the right. */
 export function AppHeader({ onMenuClick }: { onMenuClick: () => void }) {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  const { user } = useAuth();
+  const { can } = useRole();
+  const { isB2B } = useWorkspace();
+  const { pathname } = useLocation();
   const { theme, toggle } = useTheme();
-  const { source, setSource } = useDataSource();
-  const [changePwOpen, setChangePwOpen] = useState(false);
+  // The page the New lead dialog was opened on; leaving that page closes it.
+  const [quickAddOn, setQuickAddOn] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date());
 
-  const initials =
-    user?.name
-      ?.split(" ")
-      .map((p) => p[0])
-      .slice(0, 2)
-      .join("")
-      .toUpperCase() || "U";
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const roleLabel = user?.is_staff ? "Administrator" : user?.designation || "Member";
+  const firstName = user?.name?.split(" ")[0] ?? "";
 
   return (
-    <header className="bg-background/80 border-border flex h-16 shrink-0 items-center justify-between gap-4 border-b px-4 backdrop-blur-md md:px-8">
-      <div className="flex flex-1 items-center gap-3">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="md:hidden"
-          onClick={onMenuClick}
-          aria-label="Open navigation"
-        >
-          <Menu />
+    <header className="sticky top-0 z-30 flex h-[70px] shrink-0 items-center justify-between gap-3 px-4 md:mt-5 md:px-6 lg:pr-16">
+      <div className="flex min-w-0 items-center gap-3">
+        <Button variant="ghost" size="icon" className="md:hidden" onClick={onMenuClick} aria-label="Open navigation">
+          <TextAlignStart />
         </Button>
-        {/* Global search — visual placeholder, not wired to any data */}
-        <div className="group relative hidden w-full max-w-xl sm:block">
-          <Search className="text-muted-foreground group-focus-within:text-brand absolute top-1/2 left-3 size-4 -translate-y-1/2 transition-colors" />
-          <input
-            type="text"
-            placeholder="Search leads, students, courses..."
-            className="bg-surface-container-low placeholder:text-muted-foreground/50 focus:ring-brand/20 w-full rounded-full border-none py-2 pr-4 pl-10 text-sm transition-all outline-none focus:ring-2"
-          />
-        </div>
+        <Logo markOnly className="text-primary-600 h-8 md:hidden" />
+        <p className="hidden truncate text-2xl font-semibold text-neutral-700 md:block">
+          {greeting(now.getHours())}
+          {firstName ? `, ${firstName}` : ""} 👋
+        </p>
       </div>
 
       <div className="flex items-center gap-2 md:gap-3">
-        {/* Data-source toggle (dev) — live API vs mock preview */}
-        <div className="hidden items-center rounded-full border p-0.5 lg:inline-flex" title="Data source">
-          {(["api", "mock"] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setSource(s)}
-              className={cn(
-                "cursor-pointer rounded-full px-2.5 py-1 text-xs font-semibold transition-colors",
-                source === s
-                  ? "bg-brand-fixed-dim/30 text-brand-container"
-                  : "text-muted-foreground hover:bg-surface-container-low",
-              )}
-            >
-              {s === "api" ? "Live" : "Mock"}
-            </button>
-          ))}
-        </div>
-
-        {/* Quick Create */}
-        <Button variant="brand" size="sm" className="hidden sm:inline-flex" onClick={() => navigate("/leads/new")}>
-          <Plus /> Quick Create
-        </Button>
-
-        {/* Dev-only role switcher for previewing permission-scoped UI */}
-        <RoleSwitcher />
-
-        {/* Notifications */}
-        <NotificationBell />
-
-        {/* Theme toggle */}
-        <button
-          type="button"
+        <p className="font-general-sans hidden text-sm whitespace-nowrap text-neutral-500 xl:block">
+          {now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}
+          {" · "}
+          {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+        </p>
+        {can("leads.create") && (
+          <>
+            <Button aria-keyshortcuts="L" className="hidden h-9 sm:inline-flex" onClick={() => setQuickAddOn(pathname)}>
+              <Plus /> {isB2B ? "Add organization" : "Add lead"}
+            </Button>
+            {isB2B ? (
+              <OrganizationFormDialog open={quickAddOn === pathname} onClose={() => setQuickAddOn(null)} />
+            ) : (
+              <QuickAddLeadDialog
+                open={quickAddOn === pathname}
+                onOpenChange={(open) => setQuickAddOn(open ? pathname : null)}
+              />
+            )}
+          </>
+        )}
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={toggle}
-          className="hover:bg-surface-container-low cursor-pointer rounded-full p-2 transition-all active:scale-95"
-          aria-label="Toggle theme"
+          aria-label={theme === "dark" ? "Light theme" : "Dark theme"}
+          title={theme === "dark" ? "Light theme" : "Dark theme"}
         >
-          {theme === "dark" ? (
-            <Sun className="text-muted-foreground size-5" />
-          ) : (
-            <Moon className="text-muted-foreground size-5" />
-          )}
-        </button>
-
-        <div className="bg-border mx-1 hidden h-8 w-px sm:block" />
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="flex cursor-pointer items-center gap-3 rounded-full py-1 pr-1 pl-2 transition-all outline-none hover:bg-surface-container-low focus-visible:ring-brand/20 focus-visible:ring-2"
-            >
-              <span className="hidden flex-col items-end sm:flex">
-                <span className="text-sm font-semibold">{user?.name}</span>
-                <span className="text-muted-foreground font-mono text-[10px] font-medium tracking-wider">
-                  {roleLabel}
-                </span>
-              </span>
-              <span className="border-brand-container text-brand-container bg-brand-fixed-dim/30 flex size-9 items-center justify-center rounded-full border-2 text-xs font-bold">
-                {initials}
-              </span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuLabel>
-              <p>{user?.name}</p>
-              <p className="text-muted-foreground text-xs font-normal">{user?.email}</p>
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setChangePwOpen(true)}>
-              <KeyRound /> Change password
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              onSelect={() => {
-                void logout().then(() => navigate("/login"));
-              }}
-            >
-              <LogOut /> Log out
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          {theme === "dark" ? <Sun /> : <Moon />}
+        </Button>
+        <SendingChip />
+        <LiveDot />
+        <NotificationBell />
       </div>
-
-      <ChangePasswordDialog open={changePwOpen} onOpenChange={setChangePwOpen} />
     </header>
   );
 }

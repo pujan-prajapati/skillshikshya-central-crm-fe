@@ -1,61 +1,36 @@
 import {
-  BookOpen,
-  Building2,
-  CalendarClock,
-  ChevronsLeft,
-  CreditCard,
-  FileText,
-  GraduationCap,
-  LayoutDashboard,
-  PhoneCall,
-  Settings,
-  ShieldCheck,
-  Timer,
-  TrendingUp,
-  UserRound,
-  Users,
+  ChevronDown,
+  KeyRound,
+  LogOut,
+  TextAlignStart,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { NavLink } from "react-router-dom";
-import { cn } from "@/lib/utils";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { ChangePasswordDialog } from "@/components/layout/change-password-dialog";
+import { Logo } from "@/components/layout/logo";
+import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/context/auth";
-import { useRole, type Capability } from "@/context/role";
-
-interface NavItem {
-  to: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  end?: boolean;
-  /** When set, the item is hidden unless the previewed role has this capability. */
-  cap?: Capability;
-}
-
-const navItems: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-  { to: "/leads", label: "Leads", icon: UserRound },
-  { to: "/follow-ups", label: "Follow-ups", icon: CalendarClock },
-  { to: "/enrollments", label: "Enrollments", icon: GraduationCap, cap: "enrollment.manage" },
-  { to: "/payments", label: "Payments", icon: CreditCard, cap: "payment.manage" },
-  { to: "/invoices", label: "Invoices", icon: FileText, cap: "payment.manage" },
-  { to: "/students", label: "Students", icon: GraduationCap },
-  { to: "/reports", label: "Reports", icon: TrendingUp, cap: "reports.view" },
-  { to: "/calls", label: "Calls", icon: PhoneCall },
-  { to: "/call-minutes", label: "Call Minutes", icon: Timer },
-  { to: "/courses", label: "Courses", icon: BookOpen },
-  { to: "/branches", label: "Branches", icon: Building2 },
-  { to: "/users", label: "Users", icon: Users, cap: "users.manage" },
-];
-
-const adminItems: NavItem[] = [
-  { to: "/roles", label: "Roles & Permissions", icon: ShieldCheck, cap: "users.manage" },
-  { to: "/settings", label: "Settings", icon: Settings, cap: "settings.view" },
-];
+import { useRole } from "@/context/role";
+import { useWorkspace } from "@/context/workspace";
+import { cn } from "@/lib/utils";
+import { useTaskBadge } from "@/hooks/use-tasks";
+import { navGroupsFor, navItemVisible, type NavItem } from "./nav";
 
 const COLLAPSE_KEY = "scc.sidebar.collapsed";
 
 export function AppSidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { user } = useAuth();
-  const { can } = useRole();
+  const { user, hasPerm } = useAuth();
+  const { canAll } = useRole();
+  const { isB2B } = useWorkspace();
   const [collapsed, setCollapsed] = useState<boolean>(
     () => typeof window !== "undefined" && window.localStorage.getItem(COLLAPSE_KEY) === "1",
   );
@@ -64,96 +39,214 @@ export function AppSidebar({ open, onClose }: { open: boolean; onClose: () => vo
     window.localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
   }, [collapsed]);
 
-  // Nav visibility is driven by the previewed mock role (and real staff flag for
-  // the admin section), demonstrating permission-aware navigation before RBAC ships.
-  const visible = (item: NavItem) => !item.cap || can(item.cap);
-  const items = [...navItems, ...(user?.is_staff ? adminItems : [])].filter(visible);
+  // Links follow the user's permissions; some are staff only.
+  const visible = (item: NavItem) => navItemVisible(item, !!user?.is_staff, canAll, hasPerm);
+  const groups = navGroupsFor(isB2B)
+    .map((group) => ({ ...group, items: group.items.filter(visible) }))
+    .filter((group) => group.items.length > 0);
 
-  // `md:hidden` when collapsed keeps the mobile slide-over full-width regardless.
+  // Collapsing only applies from tablet up; the phone drawer is always full width.
   const hideWhenCollapsed = collapsed ? "md:hidden" : "";
 
   return (
     <>
-      {/* Mobile overlay */}
-      {open && (
-        <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={onClose} />
-      )}
+      {open && <div className="fixed inset-0 z-40 bg-black/50 md:hidden" aria-hidden onClick={onClose} />}
       <aside
         className={cn(
-          "bg-sidebar text-sidebar-foreground border-sidebar-border fixed inset-y-0 left-0 z-50 flex w-[280px] shrink-0 flex-col border-r transition-[transform,width] duration-200 md:static md:translate-x-0",
-          collapsed ? "md:w-[76px]" : "md:w-[280px]",
+          // The SkillShikshya sidebar: a green card beside the page.
+          "bg-sidebar text-sidebar-foreground fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col transition-[transform,width] duration-200 md:static md:my-5 md:ml-5 md:translate-x-0 md:overflow-hidden md:rounded-[10px]",
+          collapsed ? "md:w-[68px]" : "md:w-[266px]",
           open ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        {/* Brand header */}
-        <div
-          className={cn(
-            "mb-6 flex items-center gap-3 px-6 pt-6",
-            collapsed && "md:justify-center md:px-0",
+        <div className={cn("flex h-[72px] shrink-0 items-center justify-between gap-2 pr-3 pl-5", collapsed && "md:justify-center md:px-0")}>
+          {collapsed ? (
+            <>
+              <Logo className="h-9 md:hidden" />
+              <button aria-keyshortcuts="Control+B Meta+B"
+                type="button"
+                onClick={() => setCollapsed(false)}
+                className="hidden rounded-md p-1.5 hover:bg-white/15 focus-visible:ring-3 focus-visible:ring-white/50 md:flex"
+                aria-label="Expand sidebar"
+                title="Expand sidebar"
+              >
+                <Logo markOnly />
+              </button>
+            </>
+          ) : (
+            <>
+              <Logo className="h-9" />
+              <Button aria-keyshortcuts="Control+B Meta+B"
+                variant="ghost"
+                size="icon"
+                className="hidden text-white hover:bg-white/15 hover:text-white md:inline-flex"
+                onClick={() => setCollapsed(true)}
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+              >
+                <TextAlignStart />
+              </Button>
+            </>
           )}
-        >
-          <div className="text-primary font-headline flex size-10 shrink-0 items-center justify-center rounded-lg bg-white text-sm font-bold">
-            SC
-          </div>
-          <div className={cn("leading-tight", hideWhenCollapsed)}>
-            <p className="font-headline text-sm font-bold">SkillShikshya Central</p>
-            <p className="text-sidebar-foreground/70 text-sm">SkillShikshya CRM</p>
-          </div>
         </div>
 
-        {/* Navigation */}
-        <nav className="flex-1 space-y-1 overflow-y-auto px-4">
-          {items.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              onClick={onClose}
-              title={collapsed ? item.label : undefined}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-3 rounded-lg border-l-4 px-4 py-3 text-sm transition-colors",
-                  collapsed && "md:justify-center md:gap-0 md:px-0",
-                  isActive
-                    ? "border-brand-fixed bg-white/15 text-white font-semibold"
-                    : "text-sidebar-foreground/75 hover:bg-white/10 hover:text-white border-transparent font-normal",
-                )
-              }
-            >
-              <item.icon className="size-5 shrink-0" />
-              <span className={hideWhenCollapsed}>{item.label}</span>
-            </NavLink>
+        <div className={cn("shrink-0 px-3 pb-2 empty:hidden", collapsed && "md:px-2")}>
+          <WorkspaceSwitcher collapsed={collapsed} hideWhenCollapsed={hideWhenCollapsed} onPicked={onClose} />
+        </div>
+
+        <nav className={cn("flex-1 overflow-y-auto px-3 pb-4", collapsed && "md:px-2")}>
+          {groups.map((group, index) => (
+            <div key={group.label} className="py-2">
+              <p className={cn("text-sidebar-muted flex h-8 items-center px-2.5 text-xs font-medium", hideWhenCollapsed)}>
+                {group.label}
+              </p>
+              {collapsed && index > 0 && <div className="mx-auto mb-2 hidden h-px w-1/2 bg-white/20 md:block" />}
+              <ul className="flex flex-col gap-0.5">
+                {group.items.map((item) => (
+                  <li key={item.to}>
+                    <SidebarLink item={item} collapsed={collapsed} hideWhenCollapsed={hideWhenCollapsed} onClick={onClose} />
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
         </nav>
 
-        {/* Footer: collapse toggle (desktop) + org info */}
-        <div className="border-sidebar-border/30 mt-auto space-y-3 border-t px-4 pt-4 pb-6">
-          <button
-            type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            className={cn(
-              "text-sidebar-foreground/75 hidden w-full cursor-pointer items-center gap-3 rounded-lg px-4 py-2.5 text-sm transition-colors hover:bg-white/10 hover:text-white md:flex",
-              collapsed && "md:justify-center md:px-0",
-            )}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            <ChevronsLeft className={cn("size-5 shrink-0 transition-transform", collapsed && "rotate-180")} />
-            <span className={hideWhenCollapsed}>Collapse</span>
-          </button>
-
-          <div className={cn("space-y-1 px-2", hideWhenCollapsed)}>
-            <p className="text-sidebar-foreground/55 font-mono text-xs font-medium tracking-wider">
-              Skill Shikshya Pvt. Ltd.
-            </p>
-            <p className="text-sidebar-foreground/55 font-mono text-xs font-medium tracking-wider">
-              Sankhamul, Kathmandu
-            </p>
-            <p className="text-sidebar-foreground/45 font-mono text-[10px] font-medium tracking-wider">
-              CRM v0.1.0 · Static Preview
-            </p>
-          </div>
+        <div className={cn("border-sidebar-border shrink-0 space-y-4 border-t p-4", collapsed && "md:px-2")}>
+          <ProfileCard collapsed={collapsed} hideWhenCollapsed={hideWhenCollapsed} />
+          <p className={cn("text-sidebar-muted truncate text-center text-xs leading-5", hideWhenCollapsed)}>
+            &copy; {new Date().getFullYear()} Skill Shikshya Pvt. Ltd.
+          </p>
         </div>
       </aside>
     </>
+  );
+}
+
+function SidebarLink({
+  item,
+  collapsed,
+  hideWhenCollapsed,
+  onClick,
+}: {
+  item: NavItem;
+  collapsed: boolean;
+  hideWhenCollapsed: string;
+  onClick: () => void;
+}) {
+  const { pathname } = useLocation();
+  const elsewhere = item.except?.some((path) => pathname.startsWith(path)) ?? false;
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      aria-current={elsewhere ? false : "page"}
+      onClick={onClick}
+      title={collapsed ? item.label : undefined}
+      className={({ isActive }) =>
+        cn(
+          "flex items-center gap-2.5 rounded-[4px] p-2.5 text-sm font-medium transition-colors outline-none focus-visible:ring-3 focus-visible:ring-white/50",
+          collapsed && "md:justify-center",
+          isActive && !elsewhere
+            ? "bg-sidebar-primary text-sidebar-primary-foreground"
+            : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        )
+      }
+    >
+      <span className="relative shrink-0">
+        <item.icon className="size-4" />
+        {item.badge === "tasks" && collapsed && <TaskBadge dot />}
+      </span>
+      <span className={cn("min-w-0 flex-1 truncate", hideWhenCollapsed)}>{item.label}</span>
+      {item.badge === "tasks" && !collapsed && <TaskBadge />}
+    </NavLink>
+  );
+}
+
+function initialsOf(name?: string | null) {
+  return (
+    name
+      ?.split(" ")
+      .filter(Boolean)
+      .map((p) => p[0])
+      .slice(0, 2)
+      .join("")
+      .toUpperCase() || "U"
+  );
+}
+
+function ProfileCard({ collapsed, hideWhenCollapsed }: { collapsed: boolean; hideWhenCollapsed: string }) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [changePwOpen, setChangePwOpen] = useState(false);
+  const initials = initialsOf(user?.name);
+
+  return (
+    <>
+      <DropdownMenu onOpenChange={setMenuOpen}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md border border-white/25 p-2 text-left transition-colors outline-none hover:bg-white/10 focus-visible:ring-3 focus-visible:ring-white/50",
+              menuOpen && "bg-white/10",
+              collapsed && "md:justify-center md:border-0 md:p-1",
+            )}
+            aria-label="Account menu"
+          >
+            <span className="relative shrink-0">
+              <span className="flex size-9 items-center justify-center rounded-full bg-white text-xs font-semibold text-[#1a926c]">
+                {initials}
+              </span>
+              <span className="bg-success-key ring-sidebar absolute right-0 bottom-0 size-2.5 rounded-full ring-2" />
+            </span>
+            <span className={cn("font-general-sans min-w-0 flex-1", hideWhenCollapsed)}>
+              <span className="block truncate text-sm font-medium">{user?.name}</span>
+              <span className="text-sidebar-muted block truncate text-xs leading-5">{user?.email}</span>
+            </span>
+            <ChevronDown className={cn("size-4 shrink-0 transition-transform", menuOpen && "rotate-180", hideWhenCollapsed)} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side={collapsed ? "right" : "top"} align={collapsed ? "end" : "start"} className="w-60">
+          <DropdownMenuLabel className="font-general-sans flex flex-col gap-0.5">
+            <span className="truncate text-sm font-medium">{user?.name}</span>
+            <span className="truncate text-xs font-normal text-neutral-500">{user?.email}</span>
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setChangePwOpen(true)}>
+            <KeyRound /> Change password
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => {
+              void logout().then(() => navigate("/login"));
+            }}
+          >
+            <LogOut /> Log out
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ChangePasswordDialog open={changePwOpen} onOpenChange={setChangePwOpen} />
+    </>
+  );
+}
+
+/** My overdue and due-today tasks (red when any is overdue); new ones count too. */
+function TaskBadge({ dot = false }: { dot?: boolean }) {
+  const q = useTaskBadge();
+  const b = q.data;
+  if (!b) return null;
+  const n = b.overdue + b.today + b.new;
+  if (n === 0) return null;
+  const tone = b.overdue > 0 ? "bg-red-500 text-white" : "bg-white text-sidebar";
+  if (dot) return <span className={cn("absolute -top-1 -right-1 size-2 rounded-full", tone)} aria-hidden />;
+  return (
+    <span
+      className={cn("ml-auto min-w-5 rounded-full px-1.5 text-center text-[11px] leading-5 font-semibold tabular-nums", tone)}
+      title={[b.overdue && `${b.overdue} overdue`, b.today && `${b.today} due today`, b.new && `${b.new} new`].filter(Boolean).join(" · ")}
+    >
+      {n > 99 ? "99+" : n}
+    </span>
   );
 }

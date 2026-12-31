@@ -1,4 +1,6 @@
 import axios, { AxiosError, type AxiosRequestConfig } from "axios";
+import { LIVE_TAB } from "@/lib/live/tab";
+import { withWorkspace } from "@/lib/workspace-scope";
 
 // Auth uses httpOnly cookies set by the backend; the browser attaches them
 // automatically. In dev, Vite proxies /api to the Django server; in Docker,
@@ -7,6 +9,14 @@ export const api = axios.create({
   baseURL: "/api",
   withCredentials: true,
   headers: { "Content-Type": "application/json" },
+});
+
+// Every request reads and writes the open workspace (see workspace-scope.ts).
+api.interceptors.request.use(withWorkspace);
+// Live updates name this tab as the one that made a change (lib/live/tab.ts).
+api.interceptors.request.use((config) => {
+  config.headers.set("X-Live-Tab", LIVE_TAB);
+  return config;
 });
 
 let refreshPromise: Promise<void> | null = null;
@@ -25,6 +35,12 @@ api.interceptors.response.use(undefined, async (error: AxiosError) => {
   const original = error.config as (AxiosRequestConfig & { _retried?: boolean }) | undefined;
   const url = original?.url ?? "";
   const isAuthEndpoint = url.includes("/auth/");
+
+  // The workspace was taken away or no longer exists: the app picks another.
+  const code = (error.response?.data as { code?: string } | undefined)?.code;
+  if (error.response?.status === 403 && code === "workspace_denied") {
+    window.dispatchEvent(new Event("workspace:denied"));
+  }
 
   if (error.response?.status === 401 && original && !original._retried && !isAuthEndpoint) {
     try {
@@ -77,7 +93,8 @@ export function apiErrorMessage(error: unknown, fallback = "Something went wrong
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
     const data = error.response?.data;
-    if (typeof data === "string") {
+    // An HTML page (a server error page, or a proxy's) is never shown as text.
+    if (typeof data === "string" && !/^\s*</.test(data) && data.trim()) {
       return cleanMessage(data);
     }
     if (data && typeof data === "object") {
@@ -113,4 +130,17 @@ export function apiErrorMessage(error: unknown, fallback = "Something went wrong
     if (status && status >= 500) return "Something went wrong on our end — please try again later";
   }
   return fallback;
+}
+
+/** DRF field errors ({field: ["message"]}) as {field: "message"}. */
+export function fieldErrorsOf(error: unknown): Record<string, string> {
+  if (!axios.isAxiosError(error)) return {};
+  const data = error.response?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+    if (key === "detail") continue;
+    out[key] = Array.isArray(value) ? String(value[0]) : String(value);
+  }
+  return out;
 }

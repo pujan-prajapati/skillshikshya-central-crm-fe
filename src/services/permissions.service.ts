@@ -1,9 +1,16 @@
 import { api } from "@/lib/api";
 import type { Paginated, Permission } from "@/types";
+import type { GroupedRights } from "@/types/permissions";
 
 export const permissionsService = {
   async list(params: { page?: number; page_size?: number } = {}) {
     const { data } = await api.get<Paginated<Permission>>("/permissions/", { params });
+    return data;
+  },
+
+  /** The rights a role can be given, in sections and groups, labelled (needs a role right). */
+  async grouped() {
+    const { data } = await api.get<GroupedRights>("/permissions/grouped/");
     return data;
   },
 

@@ -4,7 +4,7 @@ import { apiErrorMessage } from "@/lib/api";
 import { groupsService } from "@/services/groups.service";
 import { permissionsService } from "@/services/permissions.service";
 
-/** Groups list — used for the role <Select>. Non-admins get a 403; treat as empty. */
+/** Roles list (role picker, counselor list). Anyone signed in may read it; role rights change it. */
 export function useGroups(enabled = true) {
   return useQuery({
     queryKey: ["groups"],
@@ -18,6 +18,17 @@ export function usePermissions(enabled = true) {
   return useQuery({
     queryKey: ["permissions"],
     queryFn: () => permissionsService.listAll(),
+    enabled,
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+/** The Roles screen's list of rights, grouped and labelled by the server. */
+export function useGroupedRights(enabled = true) {
+  return useQuery({
+    queryKey: ["permissions", "grouped"],
+    queryFn: () => permissionsService.grouped(),
     enabled,
     retry: false,
     staleTime: 5 * 60 * 1000,
