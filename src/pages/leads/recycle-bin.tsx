@@ -14,15 +14,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useDataSource } from "@/context/data-source";
 import { useRole } from "@/context/role";
-import { leadTypeLabel, sourceLabel } from "@/data/lead-lookups";
 import { usePurgeLead, useRecycleBin, useRestoreLead } from "@/hooks/use-leads";
 import { formatDate, formatPhone, initialsOf } from "@/lib/leads-format";
 
 export default function RecycleBinPage() {
   const { can } = useRole();
-  const { isMock } = useDataSource();
   const [page, setPage] = useState(1);
   const [pageSize] = useState(25);
   const [purgeId, setPurgeId] = useState<number | null>(null);
@@ -32,8 +29,8 @@ export default function RecycleBinPage() {
   const restore = useRestoreLead();
   const purge = usePurgeLead();
 
-  const canRestore = can("leads.archive") || can("leads.delete");
-  const canPurge = can("leads.delete");
+  const canRestore = can("leads.archive");
+  const canPurge = can("leads.purge");
 
   const totalPages = Math.max(1, Math.ceil(count / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -46,15 +43,13 @@ export default function RecycleBinPage() {
       </Link>
 
       <div>
-        <p className="text-brand font-mono text-[11px] font-bold tracking-wider uppercase">CRM Workspace</p>
-        <h1 className="font-headline mt-1 text-3xl font-semibold tracking-tight">Recycle Bin</h1>
-        <p className="text-muted-foreground mt-1 text-sm">
+        <h1 className="text-2xl leading-8 font-semibold tracking-[-0.48px]">Recycle bin</h1>
+        <p className="font-general-sans mt-1 leading-5 text-[#4a5565]">
           Soft-deleted leads. Restore them to the active list, or permanently delete them.
-          {isMock && " Switch to the live data source to see deleted leads."}
         </p>
       </div>
 
-      <div className="bg-card overflow-hidden rounded-2xl border shadow-[0_1px_3px_0_rgba(0,0,0,0.05),0_1px_2px_-1px_rgba(0,0,0,0.05)]">
+      <div className="bg-card overflow-hidden rounded-lg border">
         {isLoading ? (
           <div className="space-y-2 p-4">
             {Array.from({ length: 5 }).map((_, i) => (
@@ -67,7 +62,7 @@ export default function RecycleBinPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Lead</TableHead>
-                  <TableHead>Course / Type</TableHead>
+                  <TableHead>Course</TableHead>
                   <TableHead>Source</TableHead>
                   <TableHead>Deleted</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
@@ -100,11 +95,8 @@ export default function RecycleBinPage() {
                     </TableCell>
                     <TableCell>
                       <p className="line-clamp-1 max-w-[15rem] text-sm">{lead.primaryCourse ?? "—"}</p>
-                      <p className="text-muted-foreground text-xs">
-                        {lead.leadTypeName ?? leadTypeLabel(lead.leadType)}
-                      </p>
                     </TableCell>
-                    <TableCell className="text-sm">{lead.sourceName ?? sourceLabel(lead.source)}</TableCell>
+                    <TableCell className="text-sm">{lead.sourceName ?? "—"}</TableCell>
                     <TableCell className="text-muted-foreground text-sm">{formatDate(lead.deletedAt ?? undefined)}</TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-2">
@@ -147,13 +139,13 @@ export default function RecycleBinPage() {
               : `Showing ${start + 1}–${Math.min(start + pageSize, count)} of ${count}`}
           </span>
           <div className="flex items-center gap-1">
-            <Button variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((p) => p - 1)}>
+            <Button aria-keyshortcuts="[" variant="outline" size="sm" disabled={currentPage <= 1} onClick={() => setPage((p) => p - 1)}>
               <ChevronLeft /> Previous
             </Button>
             <span className="text-muted-foreground px-3 text-sm">
               Page {currentPage} of {totalPages}
             </span>
-            <Button variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((p) => p + 1)}>
+            <Button aria-keyshortcuts="]" aria-label="Next page" variant="outline" size="sm" disabled={currentPage >= totalPages} onClick={() => setPage((p) => p + 1)}>
               Next <ChevronRight />
             </Button>
           </div>
@@ -165,7 +157,7 @@ export default function RecycleBinPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Permanently delete “{purgeName}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This cannot be undone. The lead and its history will be removed from the database for good.
+              This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,18 +1,10 @@
-/**
- * Lead-management domain types for the static CRM prototype.
- *
- * These mirror the normalized model in the "CRM Lead Management System Plan":
- * a core lead record + controlled lookups + related tables (course interests,
- * activities, follow-ups, enrollment, payments, history). They are intentionally
- * frontend-shaped (camelCase, resolved lookup labels) so the UI can render mock
- * data today and swap in the real API later with minimal churn.
- */
+import type { JoinType } from "@/types";
+import type { ApiLeadNextBatch, ApiLeadOrigin, ApiLeadOtj, ApiLeadParked } from "@/types/leads-api";
 
-export type LeadTypeCode =
-  | "course_inquiry"
-  | "master_class_inquiry"
-  | "general_inquiry"
-  | "corporate_inquiry";
+/**
+ * Lead-management domain types: the UI shape of a lead (camelCase, resolved
+ * lookup labels). `data/lead-adapters.ts` maps the API rows into it.
+ */
 
 /** Lead lifecycle status (the plan's controlled `lead_statuses`). */
 export type LeadStatusCode =
@@ -98,7 +90,7 @@ export type EnrollmentStatus =
   | "transferred";
 
 export type PaymentStatus = "pending" | "successful" | "failed" | "refunded" | "voided";
-export type PaymentMethod = "cash" | "esewa" | "khalti" | "bank_transfer" | "card" | "connectips";
+export type PaymentMethod = "cash" | "esewa" | "khalti" | "bank_transfer" | "card" | "connectips" | "fonepay";
 
 export interface Counselor {
   id: string;
@@ -126,10 +118,12 @@ export interface Activity {
   channel?: LeadSourceCode | "phone" | "email" | "whatsapp";
   outcome?: CallOutcome;
   /** Calls only — inbound vs outbound, for the call-history table. */
-  direction?: "inbound" | "outbound";
+  direction?: "inbound" | "outbound" | "whatsapp";
   durationSeconds?: number;
   /** Calls only — recording URL, editable after logging. */
   recordingUrl?: string;
+  /** Calls only — the uploaded recording. */
+  recording?: { id: number; durationSeconds: number; createdBy: number | null };
   followUpAt?: string;
   /** Calls only — the agreed next step after this touchpoint. */
   nextAction?: string;
@@ -140,6 +134,8 @@ export interface FollowUp {
   dueAt: string;
   purpose: string;
   assignedTo: string;
+  /** The user it is assigned to; only they complete or move it. */
+  assignedToId: number | null;
   status: "pending" | "completed" | "overdue" | "cancelled";
 }
 
@@ -147,7 +143,8 @@ export interface Payment {
   id: string;
   amount: number;
   paidAt: string;
-  method: PaymentMethod;
+  /** The account the money went into (or the method, before accounts). */
+  method: string;
   reference?: string;
   status: PaymentStatus;
   receivedBy: string;
@@ -211,7 +208,11 @@ export interface LeadCustomData {
 export interface Lead {
   id: string;
   referenceNumber: string;
+  /** What to show: the name, else the username, phone or reference. */
   fullName: string;
+  /** The name as saved (may be blank). */
+  name: string;
+  username?: string;
   primaryPhone: string;
   secondaryPhone?: string;
   email?: string;
@@ -220,13 +221,22 @@ export interface Lead {
   district?: string;
   landmark?: string;
   heardFrom?: string;
+  /** Came to the office (a walk-in, or filled the website form there). */
+  visitedOffice?: boolean;
+  /** Where the lead came from (the server's grouping). */
+  origin?: ApiLeadOrigin;
+  /** Joins as Normal, JRP or OTJ. */
+  joinType?: JoinType;
+  /** The OTJ batches the lead is in, newest first. */
+  otj?: ApiLeadOtj[];
+  /** Who added the lead in the CRM (none for the website, chat or an import). */
+  createdByName?: string;
   /** Location FK ids + labels (live API path). */
   provinceId?: number | null;
   provinceName?: string;
   cityId?: number | null;
   cityName?: string;
 
-  leadType: LeadTypeCode;
   source: LeadSourceCode;
   campaign?: string;
   status: LeadStatusCode;
@@ -247,6 +257,19 @@ export interface Lead {
 
   isArchived: boolean;
   sourceSheet: string;
+  /** Marked dead: when and why. */
+  deadAt?: string;
+  deadReason?: string;
+  deadByName?: string;
+  /** Not interested or Interested in next batch: which, when and by whom. */
+  parkedAs?: ApiLeadParked;
+  parkedAt?: string;
+  parkedByName?: string;
+  /** Its action (Settings › Actions), if any. */
+  actionId?: number;
+  /** On Ledger (from the old sheet, not answered yet), and how many sheet rows it has. */
+  onLedger?: boolean;
+  sheetRowsCount?: number;
 
   /** Numeric backend id when this lead came from the API (else undefined). */
   apiId?: number;
@@ -258,10 +281,10 @@ export interface Lead {
   priorityId?: number | null;
   sourceId?: number | null;
   campaignId?: number | null;
-  branchId?: number | null;
   primaryCourseId?: number | null;
-  leadTypeId?: number | null;
   tagIds?: number[];
+  /** Tag names and colours, for the pills. */
+  tags?: { id: number; name: string; color: string }[];
 
   /** Display overrides for the live API path (admin-defined names + hex colors). */
   statusName?: string;
@@ -269,9 +292,7 @@ export interface Lead {
   priorityName?: string;
   priorityColor?: string;
   sourceName?: string;
-  leadTypeName?: string;
   assignedToName?: string;
-  branchName?: string;
 
   activities: Activity[];
   followUps: FollowUp[];
@@ -284,10 +305,15 @@ export interface Lead {
 export interface LeadListItem {
   id: string;
   referenceNumber: string;
+  /** Tag names and colours, for the pills. */
+  tags?: { id: number; name: string; color: string }[];
+  /** What to show: the name, else the username, phone or reference. */
   fullName: string;
+  name: string;
+  username?: string;
   primaryPhone: string;
+  secondaryPhone?: string;
   email?: string;
-  leadType: LeadTypeCode;
   source: LeadSourceCode;
   campaign?: string;
   primaryCourse?: string;
@@ -300,6 +326,34 @@ export interface LeadListItem {
   nextFollowUpAt?: string;
   createdAt: string;
   isArchived: boolean;
+  respondedAt?: string;
+  deadAt?: string;
+  deadReason?: string;
+  parkedAs?: ApiLeadParked;
+  parkedAt?: string;
+  parkedByName?: string;
+  /** The last action picked on a call or follow-up. */
+  actionName?: string;
+  lastCallAt?: string;
+  lastCallOutcome?: string;
+  callsCount?: number;
+  /** The newest activity other than a call. */
+  lastActivityAt?: string;
+  lastActivityType?: string;
+  /** For a status or counselor change: the new value. */
+  lastActivityDetail?: string;
+  statusId?: number | null;
+  /** Typed in by someone in the CRM (not the website, chat or an import). */
+  manual?: boolean;
+  /** Where the lead came from (the server's grouping). */
+  origin?: ApiLeadOrigin;
+  /** Joins as Normal, JRP or OTJ. */
+  joinType?: JoinType;
+  /** OTJ leads: the newest partner and OTJ batch. */
+  otjPartnerName?: string;
+  otjBatchName?: string;
+  /** Interested in next batch: the batch they wait for (Next batch tab). */
+  nextBatch?: ApiLeadNextBatch;
 
   /** Numeric backend id when from the API. */
   apiId?: number;
@@ -310,6 +364,13 @@ export interface LeadListItem {
   priorityName?: string;
   priorityColor?: string;
   sourceName?: string;
-  leadTypeName?: string;
   assignedToName?: string;
+}
+
+/** The lead list tabs: nobody answered yet, answered, an action's leads (Settings › Actions), and marked dead. */
+export type LeadTab = "new" | "responded" | `action-${number}` | "dead";
+
+/** The action a tab is for, or null. */
+export function tabAction(tab: LeadTab | undefined): number | null {
+  return tab?.startsWith("action-") ? Number(tab.slice(7)) : null;
 }

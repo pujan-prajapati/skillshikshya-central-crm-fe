@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Combobox } from "@/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
@@ -12,19 +12,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useBranches } from "@/hooks/use-branches";
 import { useGroups } from "@/hooks/use-groups";
+import { MultiCombobox } from "@/components/ui/multi-combobox";
 import { useRegisterUser, useUpdateUser } from "@/hooks/use-users";
 import { useAuth } from "@/context/auth";
-import { useDataSource } from "@/context/data-source";
+import { useWorkspaceOptions } from "@/hooks/use-workspaces";
+import { cn } from "@/lib/utils";
 import type { RegisterPayload, User } from "@/types";
 
 const WEEKDAYS = [
@@ -42,11 +36,10 @@ type WorkDayKey = (typeof WEEKDAYS)[number]["key"];
 interface FormState {
   name: string;
   email: string;
-  password: string;
   phone: string;
   designation: string;
-  group: string; // single group id as string, "" = none (sent as groups: [])
-  branch: string; // single branch id as string, "" = unassigned
+  groups: string[]; // role (group) ids; a user can have several
+  workspaces: string[]; // workspace ids this user may open
   daily_call_target_min: string;
   monthly_enrollment_target: string;
   shift_start: string;
@@ -62,16 +55,16 @@ interface FormState {
   exclude_from_calls: boolean;
   exclude_from_enrollment: boolean;
   is_active: boolean;
+  is_admin: boolean;
 }
 
 const emptyForm: FormState = {
   name: "",
   email: "",
-  password: "",
   phone: "",
   designation: "",
-  group: "",
-  branch: "",
+  groups: [],
+  workspaces: [],
   daily_call_target_min: "",
   monthly_enrollment_target: "",
   shift_start: "09:00",
@@ -87,17 +80,17 @@ const emptyForm: FormState = {
   exclude_from_calls: false,
   exclude_from_enrollment: false,
   is_active: true,
+  is_admin: false,
 };
 
 function toForm(user: User): FormState {
   return {
     name: user.name,
     email: user.email,
-    password: "",
     phone: user.phone ?? "",
     designation: user.designation ?? "",
-    group: user.groups?.[0] != null ? String(user.groups[0]) : "",
-    branch: user.branch != null ? String(user.branch) : "",
+    groups: (user.groups ?? []).map(String),
+    workspaces: (user.workspaces ?? []).map(String),
     daily_call_target_min:
       user.daily_call_target_min != null ? String(user.daily_call_target_min) : "",
     monthly_enrollment_target: user.monthly_enrollment_target ?? "",
@@ -114,6 +107,7 @@ function toForm(user: User): FormState {
     exclude_from_calls: user.exclude_from_calls,
     exclude_from_enrollment: user.exclude_from_enrollment,
     is_active: user.is_active,
+    is_admin: !!(user.is_staff || user.is_superuser),
   };
 }
 
@@ -128,37 +122,34 @@ export function UserFormDialog({
 }) {
   const isEdit = user != null;
   const { user: currentUser } = useAuth();
-  const { source } = useDataSource();
   const isStaff = !!currentUser?.is_staff;
+  // Only an administrator makes or removes administrators, and not themselves.
+  const canSetAdmin = !!currentUser?.is_superuser;
+  const isSelf = isEdit && user.id === currentUser?.id;
   const [form, setForm] = useState<FormState>(emptyForm);
-  const [branchSearch, setBranchSearch] = useState("");
-  const [branchLabel, setBranchLabel] = useState("");
   const groups = useGroups(open && isStaff);
-  const branchesQ = useBranches(1, 100, branchSearch, open && isStaff && source === "api");
+  const workspacesQ = useWorkspaceOptions(open && isStaff);
+  const workspaceOptions = (workspacesQ.data ?? []).map((w) => ({ value: String(w.id), label: w.name }));
+  const allWorkspaceIds = useMemo(() => (workspacesQ.data ?? []).map((w) => String(w.id)), [workspacesQ.data]);
+  // Administrators open every workspace; everyone else needs at least one.
+  const needsWorkspaces = isStaff && !form.is_admin && workspaceOptions.length > 1;
   const register = useRegisterUser();
   const update = useUpdateUser();
   const busy = register.isPending || update.isPending;
 
-  const branchOptions = useMemo(
-    () => (branchesQ.data?.results ?? []).map((b) => ({ value: String(b.id), label: b.name })),
-    [branchesQ.data],
-  );
-
   useEffect(() => {
-    if (open) {
-      setForm(user ? toForm(user) : emptyForm);
-      setBranchLabel(user?.branch_name ?? "");
-      setBranchSearch("");
-    }
+    if (open) setForm(user ? toForm(user) : emptyForm);
   }, [open, user]);
+
+  // A new login can open every workspace; an admin can untick one.
+  useEffect(() => {
+    if (open && !user && allWorkspaceIds.length > 0) {
+      setForm((f) => (f.workspaces.length > 0 ? f : { ...f, workspaces: allWorkspaceIds }));
+    }
+  }, [open, user, allWorkspaceIds]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
-
-  const onPickBranch = (v: string) => {
-    set("branch", v);
-    setBranchLabel(branchOptions.find((o) => o.value === v)?.label ?? branchLabel);
-  };
 
   function buildCommon() {
     return {
@@ -185,15 +176,20 @@ export function UserFormDialog({
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (needsWorkspaces && form.workspaces.length === 0) {
+      toast.error("Pick a workspace.");
+      return;
+    }
+    const workspaces = needsWorkspaces ? { workspaces: form.workspaces.map(Number) } : {};
     if (isEdit) {
       // Only staff manage groups/active status. For a non-staff self-edit the role
       // select is hidden, so sending groups here would wipe existing membership.
       const staffOnly = currentUser?.is_staff
         ? {
-            // groups is M2M; a single-select maps to one-element (or empty) array.
-            groups: form.group ? [Number(form.group)] : [],
+            groups: form.groups.map(Number),
             is_active: form.is_active,
-            branch: form.branch ? Number(form.branch) : null,
+            ...workspaces,
+            ...(canSetAdmin ? { is_admin: form.is_admin } : {}),
           }
         : {};
       update.mutate(
@@ -201,7 +197,6 @@ export function UserFormDialog({
           id: user.id,
           payload: {
             name: form.name,
-            email: form.email,
             ...staffOnly,
             ...buildCommon(),
           },
@@ -212,19 +207,13 @@ export function UserFormDialog({
       const payload: RegisterPayload = {
         name: form.name,
         email: form.email,
-        password: form.password,
         ...buildCommon(),
+        ...(isStaff
+          ? { groups: form.groups.map(Number), ...workspaces }
+          : {}),
+        ...(canSetAdmin ? { is_admin: form.is_admin } : {}),
       };
-      register.mutate(payload, {
-        onSuccess: (data) => {
-          // groups and branch can't be set at registration — patch right after if chosen
-          const post: Record<string, unknown> = {};
-          if (form.group) post.groups = [Number(form.group)];
-          if (form.branch) post.branch = Number(form.branch);
-          if (Object.keys(post).length) update.mutate({ id: data.user.id, payload: post });
-          onOpenChange(false);
-        },
-      });
+      register.mutate(payload, { onSuccess: () => onOpenChange(false) });
     }
   }
 
@@ -232,12 +221,8 @@ export function UserFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{isEdit ? `Edit ${user.name}` : "Register new user"}</DialogTitle>
-          <DialogDescription>
-            {isEdit
-              ? "Update profile, role, targets, and schedule."
-              : "Creates the account via /auth/register — name, email, and password are required."}
-          </DialogDescription>
+          <DialogTitle>{isEdit ? `Edit ${user.name}` : "Add user"}</DialogTitle>
+          <DialogDescription className="sr-only">User details</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -256,23 +241,16 @@ export function UserFormDialog({
                 id="uf-email"
                 type="email"
                 required
+                disabled={isEdit}
                 value={form.email}
                 onChange={(e) => set("email", e.target.value)}
               />
+              {isEdit && (
+                <p className="text-muted-foreground text-xs">
+                  To change the sign-in email, use Change email in the user&apos;s menu.
+                </p>
+              )}
             </div>
-            {!isEdit && (
-              <div className="space-y-2">
-                <Label htmlFor="uf-password" required>Password</Label>
-                <Input
-                  id="uf-password"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={form.password}
-                  onChange={(e) => set("password", e.target.value)}
-                />
-              </div>
-            )}
             <div className="space-y-2">
               <Label htmlFor="uf-phone">Phone</Label>
               <Input
@@ -292,38 +270,29 @@ export function UserFormDialog({
             </div>
             {currentUser?.is_staff && (
               <div className="space-y-2">
-                <Label>Role</Label>
-                <Select
-                  value={form.group || "none"}
-                  onValueChange={(v) => set("group", v === "none" ? "" : v)}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="No role" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">No role</SelectItem>
-                    {groups.data?.results.map((g) => (
-                      <SelectItem key={g.id} value={String(g.id)}>
-                        {g.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label>Roles</Label>
+                <MultiCombobox
+                  values={form.groups}
+                  onChange={(v) => set("groups", v)}
+                  options={(groups.data?.results ?? []).map((g) => ({ value: String(g.id), label: g.name }))}
+                  loading={groups.isLoading}
+                  placeholder="No role"
+                  searchPlaceholder="Search roles…"
+                  emptyText="No roles found."
+                />
               </div>
             )}
-            {isStaff && source === "api" && (
+            {needsWorkspaces && (
               <div className="space-y-2">
-                <Label>Branch</Label>
-                <Combobox
-                  value={form.branch}
-                  onChange={onPickBranch}
-                  options={branchOptions}
-                  placeholder="Unassigned"
-                  searchPlaceholder="Search branches…"
-                  emptyText="No branches found."
-                  onSearchChange={setBranchSearch}
-                  loading={branchesQ.isFetching}
-                  selectedLabel={branchLabel}
+                <Label required>Workspaces</Label>
+                <MultiCombobox
+                  values={form.workspaces}
+                  onChange={(v) => set("workspaces", v)}
+                  options={workspaceOptions}
+                  loading={workspacesQ.isLoading}
+                  placeholder="Select workspaces"
+                  searchPlaceholder="Search workspaces…"
+                  emptyText="No workspaces found."
                 />
               </div>
             )}
@@ -386,6 +355,21 @@ export function UserFormDialog({
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
+            {canSetAdmin && (
+              <label
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-md border p-3 text-sm",
+                  isSelf && "text-muted-foreground",
+                )}
+              >
+                Administrator
+                <Switch
+                  checked={form.is_admin}
+                  onCheckedChange={(v) => set("is_admin", v)}
+                  disabled={isSelf}
+                />
+              </label>
+            )}
             <label className="flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
               Custom weekly offs
               <Switch
@@ -420,7 +404,7 @@ export function UserFormDialog({
               Cancel
             </Button>
             <Button type="submit" variant="brand" disabled={busy}>
-              {busy ? "Saving…" : isEdit ? "Save changes" : "Register user"}
+              {busy ? "Saving…" : isEdit ? "Save changes" : "Send invite"}
             </Button>
           </DialogFooter>
         </form>

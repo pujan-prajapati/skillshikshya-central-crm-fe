@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Chip, ChipPicker } from "@/components/chips";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,10 +20,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useBranches } from "@/hooks/use-branches";
-import { useCreateStudent } from "@/hooks/use-students";
-import type { ApiGender, ApiStudentPayload, ApiStudentStatus } from "@/types/leads-api";
-import type { Lead } from "@/types/leads";
+import { useRole } from "@/context/role";
+import { useCourseBatches } from "@/hooks/use-batches";
+import {
+  useCreateStudent,
+  useStudent,
+  useUpdateStudent,
+} from "@/hooks/use-students";
+import { batchOption, takesNoOne } from "@/lib/seats";
+import type { CourseBatch } from "@/types";
+import type {
+  ApiGender,
+  ApiStudent,
+  ApiStudentPayload,
+  ApiStudentStatus,
+} from "@/types/leads-api";
+import { EnrollDialog } from "../leads/components/enroll-dialog";
 
 const STATUSES: { value: ApiStudentStatus; label: string }[] = [
   { value: "active", label: "Active" },
@@ -37,145 +51,333 @@ const GENDERS: { value: ApiGender; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 
+const RELATIONS = ["Father", "Mother", "Brother", "Sister", "Spouse"];
+
+/** The fields this form shows; nothing else is sent. */
+const FIELDS = [
+  "full_name",
+  "phone",
+  "secondary_phone",
+  "email",
+  "date_of_birth",
+  "gender",
+  "status",
+  "enrolled_at",
+  "address",
+  "city",
+  "state",
+  "guardian_name",
+  "guardian_phone",
+  "guardian_relation",
+  "emergency_contact_name",
+  "emergency_contact_phone",
+  "notes",
+] as const satisfies readonly (keyof ApiStudentPayload)[];
+
+type Form = Pick<ApiStudentPayload, (typeof FIELDS)[number]>;
+
+function formFrom(student?: ApiStudent | null): Form {
+  if (!student) {
+    return { full_name: "", phone: "", status: "active" };
+  }
+  const form: Form = {};
+  for (const k of FIELDS) (form as Record<string, unknown>)[k] = student[k];
+  return form;
+}
+
 /**
- * Create a student, optionally converting from a lead (prefills identity and
- * links the `lead` FK — the BE's real "enrollment" path).
+ * Create a student who did not come through a lead, or edit one.
+ * A lead becomes a student only when one of their enrollments is confirmed.
  */
 export function StudentFormDialog({
   open,
   onClose,
-  fromLead,
+  student,
 }: {
   open: boolean;
   onClose: () => void;
-  fromLead?: Lead | null;
+  student?: ApiStudent | null;
 }) {
-  const branchesQ = useBranches(1, 100, "", open);
-  const branches = useMemo(() => branchesQ.data?.results ?? [], [branchesQ.data]);
+  const editing = student != null;
   const create = useCreateStudent();
-
-  const [form, setForm] = useState<ApiStudentPayload>({});
+  const update = useUpdateStudent();
+  const pending = create.isPending || update.isPending;
+  const [form, setForm] = useState<Form>({});
+  // A new student can go straight into a batch: Create opens Add to batch for the fee.
+  const canEnroll = useRole().can("enrollment.create") && !editing;
+  const [batch, setBatch] = useState("");
+  const batchesQ = useCourseBatches(
+    { page_size: 100, is_active: true, status: ["upcoming", "running"] },
+    open && canEnroll,
+  );
+  const batches = batchesQ.data?.results ?? [];
+  const [enrollFor, setEnrollFor] = useState<{
+    student: ApiStudent;
+    batch: CourseBatch;
+  } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setForm({
-      full_name: fromLead?.fullName ?? "",
-      phone: fromLead?.primaryPhone ?? "",
-      email: fromLead?.email ?? null,
-      gender: null,
-      status: "active",
-      branch: fromLead?.branchId ?? null,
-      source: fromLead?.sourceId ?? null,
-      assigned_counselor:
-        fromLead?.assignedTo && /^\d+$/.test(fromLead.assignedTo) ? Number(fromLead.assignedTo) : null,
-      lead: fromLead?.apiId ?? null,
-      enrolled_at: null,
-      notes: fromLead ? `Converted from lead ${fromLead.referenceNumber}` : null,
-    });
-  }, [open, fromLead]);
+    if (open) {
+      setForm(formFrom(student));
+      setBatch("");
+    }
+  }, [open, student]);
 
-  const set = <K extends keyof ApiStudentPayload>(k: K, v: ApiStudentPayload[K]) =>
+  const set = <K extends keyof Form>(k: K, v: Form[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
+  const text = (k: keyof Form) => ({
+    value: (form[k] as string | null | undefined) ?? "",
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      set(k, (e.target.value || null) as never),
+  });
 
-  function submit() {
-    if (!form.full_name?.trim() || !form.phone?.trim()) return;
-    create.mutate(form, { onSuccess: () => onClose() });
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.full_name?.trim() || !form.phone?.trim()) {
+      toast.error("Full name and phone are required.");
+      return;
+    }
+    if (!editing) {
+      const picked = batches.find((b) => String(b.id) === batch);
+      create.mutate(form, {
+        onSuccess: (made) => {
+          if (picked) setEnrollFor({ student: made, batch: picked });
+          onClose();
+        },
+      });
+      return;
+    }
+    // Send only what changed.
+    const before = formFrom(student);
+    const changed: ApiStudentPayload = {};
+    for (const k of FIELDS) {
+      if ((form[k] ?? null) !== (before[k] ?? null))
+        (changed as Record<string, unknown>)[k] = form[k] ?? null;
+    }
+    if (Object.keys(changed).length === 0) return onClose();
+    update.mutate(
+      { id: student.id, payload: changed },
+      { onSuccess: () => onClose() },
+    );
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{fromLead ? "Convert to student" : "New student"}</DialogTitle>
-          <DialogDescription>
-            {fromLead
-              ? `Create a student record from ${fromLead.fullName} and link it to this lead.`
-              : "Create a student record."}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-4 py-2 sm:grid-cols-2">
-          <div className="grid gap-2">
-            <Label required>Full Name</Label>
-            <Input value={form.full_name ?? ""} onChange={(e) => set("full_name", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label required>Phone</Label>
-            <Input value={form.phone ?? ""} onChange={(e) => set("phone", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Email</Label>
-            <Input type="email" value={form.email ?? ""} onChange={(e) => set("email", e.target.value || null)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Gender</Label>
-            <Select value={form.gender ?? undefined} onValueChange={(v) => set("gender", v as ApiGender)}>
-              <SelectTrigger>
-                <SelectValue placeholder="Select" />
-              </SelectTrigger>
-              <SelectContent>
-                {GENDERS.map((g) => (
-                  <SelectItem key={g.value} value={g.value}>
-                    {g.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Branch</Label>
-            <Select
-              value={form.branch != null ? String(form.branch) : undefined}
-              onValueChange={(v) => set("branch", Number(v))}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Select branch" />
-              </SelectTrigger>
-              <SelectContent>
-                {branches.map((b) => (
-                  <SelectItem key={b.id} value={String(b.id)}>
-                    {b.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Status</Label>
-            <Select value={form.status ?? "active"} onValueChange={(v) => set("status", v as ApiStudentStatus)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUSES.map((s) => (
-                  <SelectItem key={s.value} value={s.value}>
-                    {s.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Enrolled date</Label>
-            <Input
-              type="date"
-              value={form.enrolled_at ?? ""}
-              onChange={(e) => set("enrolled_at", e.target.value || null)}
-            />
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label>Notes</Label>
-            <Textarea rows={2} value={form.notes ?? ""} onChange={(e) => set("notes", e.target.value || null)} />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="brand" onClick={submit} disabled={create.isPending}>
-            {create.isPending ? "Saving…" : fromLead ? "Convert" : "Create"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <form onSubmit={submit}>
+            <DialogHeader>
+              <DialogTitle>
+                {editing ? "Edit student" : "New student"}
+              </DialogTitle>
+              {editing && (
+                <DialogDescription className="font-mono">
+                  {student.student_id}
+                </DialogDescription>
+              )}
+            </DialogHeader>
+            <div className="grid gap-4 py-4 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label htmlFor="st-name" required>
+                  Full name
+                </Label>
+                <Input id="st-name" autoFocus {...text("full_name")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-phone" required>
+                  Phone
+                </Label>
+                <Input id="st-phone" type="tel" {...text("phone")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-email">Email</Label>
+                <Input id="st-email" type="email" {...text("email")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-phone2">Secondary phone</Label>
+                <Input id="st-phone2" type="tel" {...text("secondary_phone")} />
+              </div>
+              <div className="grid gap-2">
+                <Label>Gender</Label>
+                <ChipPicker
+                  options={GENDERS}
+                  value={form.gender}
+                  clearable
+                  onChange={(v) => set("gender", v || null)}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-dob">Date of birth</Label>
+                <Input id="st-dob" type="date" {...text("date_of_birth")} />
+              </div>
+              <div className="grid gap-2">
+                <Label>Status</Label>
+                <ChipPicker
+                  options={STATUSES}
+                  value={form.status ?? "active"}
+                  onChange={(v) =>
+                    set("status", (v || "active") as ApiStudentStatus)
+                  }
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-enrolled">Enrolled date</Label>
+                <Input id="st-enrolled" type="date" {...text("enrolled_at")} />
+              </div>
+              {canEnroll && (
+                <div className="grid min-w-0 gap-2 sm:col-span-2">
+                  <Label htmlFor="st-batch">Batch</Label>
+                  <Select
+                    value={batch || undefined}
+                    onValueChange={setBatch}
+                    disabled={batchesQ.isLoading}
+                  >
+                    <SelectTrigger
+                      id="st-batch"
+                      className="min-w-0 [&>span]:truncate"
+                    >
+                      <SelectValue
+                        placeholder={
+                          batchesQ.isLoading ? "Loading batches…" : "No batch"
+                        }
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {batches.map((b) => (
+                        <SelectItem
+                          key={b.id}
+                          value={String(b.id)}
+                          disabled={takesNoOne(b)}
+                        >
+                          {[b.course_name, batchOption(b)]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {batch && (
+                    <div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="-ml-2"
+                        onClick={() => setBatch("")}
+                      >
+                        No batch
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="grid gap-2 sm:col-span-2">
+                <Label htmlFor="st-address">Address</Label>
+                <Input id="st-address" {...text("address")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-city">City</Label>
+                <Input id="st-city" {...text("city")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-state">Province</Label>
+                <Input id="st-state" {...text("state")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-guardian">Guardian name</Label>
+                <Input id="st-guardian" {...text("guardian_name")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-guardian-phone">Guardian phone</Label>
+                <Input
+                  id="st-guardian-phone"
+                  type="tel"
+                  {...text("guardian_phone")}
+                />
+              </div>
+              <div className="grid gap-2 sm:col-span-2">
+                <Label htmlFor="st-relation">Guardian relation</Label>
+                <Input id="st-relation" {...text("guardian_relation")} />
+                <div className="flex flex-wrap gap-1.5">
+                  {RELATIONS.map((r) => (
+                    <Chip
+                      key={r}
+                      active={form.guardian_relation === r}
+                      onClick={() =>
+                        set(
+                          "guardian_relation",
+                          form.guardian_relation === r ? null : r,
+                        )
+                      }
+                    >
+                      {r}
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-emergency">Emergency contact</Label>
+                <Input id="st-emergency" {...text("emergency_contact_name")} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="st-emergency-phone">Emergency phone</Label>
+                <Input
+                  id="st-emergency-phone"
+                  type="tel"
+                  {...text("emergency_contact_phone")}
+                />
+              </div>
+              <div className="grid gap-2 sm:col-span-2">
+                <Label htmlFor="st-notes">Notes</Label>
+                <Textarea id="st-notes" rows={2} {...text("notes")} />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                loading={pending}
+                variant="brand"
+                disabled={pending}
+              >
+                {editing ? "Save" : "Create"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {enrollFor && (
+        <EnrollDialog
+          open
+          onClose={() => setEnrollFor(null)}
+          studentId={enrollFor.student.id}
+          leadName={enrollFor.student.full_name}
+          converted
+          courseId={enrollFor.batch.course}
+          batchId={enrollFor.batch.id}
+          title="Add to batch"
+        />
+      )}
+    </>
+  );
+}
+
+/** Edit a student by id (the list rows don't carry every field). */
+export function EditStudentDialog({
+  studentId,
+  onClose,
+}: {
+  studentId: number | null;
+  onClose: () => void;
+}) {
+  const { data: student } = useStudent(studentId);
+  return (
+    <StudentFormDialog
+      open={studentId != null && student?.id === studentId}
+      student={student?.id === studentId ? student : null}
+      onClose={onClose}
+    />
   );
 }

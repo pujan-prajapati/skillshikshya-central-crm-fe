@@ -1,21 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useDataSource } from "@/context/data-source";
-import { ALL_LEADS } from "@/data/mock-leads";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { globalListsService } from "@/services/global-lists.service";
-
-export interface EnrollmentRow {
-  id: string;
-  leadId?: string;
-  leadName: string;
-  courseName: string;
-  batch?: string;
-  status: string;
-  enrollmentDate?: string;
-  agreed: number;
-  paid: number;
-  remaining: number;
-  isFullPaid: boolean;
-}
+import type { ApiPaymentStatus } from "@/types/leads-api";
 
 export interface PaymentRow {
   id: string;
@@ -27,103 +13,59 @@ export interface PaymentRow {
   amount: number;
   paidAt: string;
   method: string;
+  accountId?: number | null;
   reference?: string;
   status: string;
   receivedBy?: string;
+  /** Active receipt number; null when the payment has none. */
+  receiptNumber?: string | null;
 }
 
-/** Global enrollments register — `GET /api/enrollments/` (live) or mock leads' enrollments. */
-export function useEnrollments() {
-  const { source } = useDataSource();
-  const isApi = source === "api";
+export interface PaymentListParams {
+  page: number;
+  pageSize: number;
+  search: string;
+  status?: ApiPaymentStatus;
+  account?: number;
+}
+
+/**
+ * Global payments ledger, one page at a time, with the count and successful
+ * total for the filters across every page, searched, filtered and paged by
+ * `GET /api/payments/`.
+ */
+export function usePayments({ page, pageSize, search, status, account }: PaymentListParams) {
+  const q = useDebouncedValue(search.trim(), 300);
+  const filters = { search: q || undefined, status, account };
 
   const query = useQuery({
-    queryKey: ["enrollments", "list"],
-    enabled: isApi,
-    queryFn: () => globalListsService.enrollments({ ordering: "-created_at", page_size: 100 }),
+    queryKey: ["payments", "list", { page, pageSize, ...filters }],
+    queryFn: () =>
+      globalListsService.payments({ ordering: "-payment_date", page, page_size: pageSize, ...filters }),
+    placeholderData: keepPreviousData,
+  });
+  const summary = useQuery({
+    queryKey: ["payments", "summary", filters],
+    queryFn: () => globalListsService.paymentsSummary(filters),
     placeholderData: keepPreviousData,
   });
 
-  let rows: EnrollmentRow[];
-  if (isApi) {
-    rows = (query.data?.results ?? []).map((e) => ({
-      id: String(e.id),
-      leadId: String(e.lead),
-      leadName: e.lead_name,
-      courseName: e.course_name ?? "—",
-      batch: e.batch ?? undefined,
-      status: e.status,
-      enrollmentDate: e.enrollment_date ?? undefined,
-      agreed: Number(e.agreed_amount),
-      paid: Number(e.total_paid),
-      remaining: Number(e.remaining_amount),
-      isFullPaid: e.is_full_paid,
-    }));
-  } else {
-    rows = ALL_LEADS.filter((l) => l.enrollment).map((l) => {
-      const en = l.enrollment!;
-      const paid = l.payments.filter((p) => p.status === "successful").reduce((s, p) => s + p.amount, 0);
-      return {
-        id: en.id,
-        leadId: l.id,
-        leadName: l.fullName,
-        courseName: en.courseName,
-        batch: en.batch,
-        status: en.status,
-        enrollmentDate: en.enrolledAt,
-        agreed: en.agreedAmount,
-        paid,
-        remaining: Math.max(0, en.agreedAmount - paid),
-        isFullPaid: en.agreedAmount > 0 && en.agreedAmount - paid <= 0,
-      };
-    });
-  }
-  return { rows, isLoading: isApi && query.isLoading };
-}
-
-/** Global payments ledger — `GET /api/payments/` (live) or mock leads' payments. */
-export function usePayments() {
-  const { source } = useDataSource();
-  const isApi = source === "api";
-
-  const query = useQuery({
-    queryKey: ["payments", "list"],
-    enabled: isApi,
-    queryFn: () => globalListsService.payments({ ordering: "-payment_date", page_size: 100 }),
-    placeholderData: keepPreviousData,
-  });
-
-  let rows: PaymentRow[];
-  if (isApi) {
-    rows = (query.data?.results ?? []).map((p) => ({
-      id: String(p.id),
-      leadId: String(p.lead),
-      enrollmentId: String(p.enrollment),
-      leadName: p.lead_name,
-      courseName: p.course_name,
-      amount: Number(p.amount),
-      paidAt: p.payment_date,
-      method: p.payment_method,
-      reference: p.transaction_reference ?? undefined,
-      status: p.status,
-      receivedBy: p.received_by_name,
-    }));
-  } else {
-    rows = ALL_LEADS.flatMap((l) =>
-      l.payments.map((p) => ({
-        id: p.id,
-        leadId: l.id,
-        leadName: l.fullName,
-        courseName: l.enrollment?.courseName,
-        amount: p.amount,
-        paidAt: p.paidAt,
-        method: p.method,
-        reference: p.reference,
-        status: p.status,
-        receivedBy: p.receivedBy,
-      })),
-    );
-    rows.sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
-  }
-  return { rows, isLoading: isApi && query.isLoading };
+  const rows: PaymentRow[] = (query.data?.results ?? []).map((p) => ({
+    id: String(p.id),
+    leadId: String(p.lead),
+    enrollmentId: String(p.enrollment),
+    leadName: p.lead_name,
+    courseName: p.course_name,
+    amount: Number(p.amount),
+    paidAt: p.payment_date,
+    method: p.account_name || p.payment_method || "",
+    accountId: p.account ?? null,
+    reference: p.transaction_reference ?? undefined,
+    status: p.status,
+    receivedBy: p.received_by_name,
+    receiptNumber: p.receipt_number,
+  }));
+  const count = query.data?.count ?? 0;
+  const successfulTotal = Number(summary.data?.successful_total ?? 0);
+  return { rows, count, successfulTotal, isLoading: query.isLoading };
 }

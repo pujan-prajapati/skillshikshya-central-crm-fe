@@ -1,0 +1,29 @@
+# Production stack, started on the server by .github/workflows/deploy.yml.
+# The image comes from GitHub Container Registry; .env next to this file is
+# written by the deploy job.
+name: skillshikshya-frontend
+
+services:
+  web:
+    image: ${FRONTEND_IMAGE:-ghcr.io/vrittech/skillshikshya-crm-frontend:latest}
+    restart: unless-stopped
+    environment:
+      # The backend stack's API on the shared network (alias "backend").
+      VITE_API_URL: ${VITE_API_URL:-http://backend:8188}
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    volumes:
+      # Earlier builds' /assets files (see nginx.conf). Made by the deploy job.
+      - assets-archive:/usr/share/nginx/archive
+    networks:
+      - skillshikshya
+
+networks:
+  skillshikshya:
+    name: skillshikshya
+    external: true
+
+volumes:
+  assets-archive:
+    name: skillshikshya-frontend-assets
+    external: true

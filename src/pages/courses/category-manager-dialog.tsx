@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -29,6 +28,7 @@ import {
   useDeleteCourseCategory,
   useUpdateCourseCategory,
 } from "@/hooks/use-courses";
+import { useRole } from "@/context/role";
 import type { CourseCategory } from "@/types";
 
 interface EditorState {
@@ -40,7 +40,7 @@ interface EditorState {
 
 const emptyEditor: EditorState = { row: null, name: "", description: "", is_active: true };
 
-/** Manage `/api/course-categories/` — opened from the Courses page "Manage Setup" menu. */
+/** Manage `/api/course-categories/` — opened from the Courses page "Manage setup" menu. */
 export function CategoryManagerDialog({
   open,
   onOpenChange,
@@ -48,6 +48,10 @@ export function CategoryManagerDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { can } = useRole();
+  const canAdd = can("course_categories.add");
+  const canChange = can("course_categories.change");
+  const canDelete = can("course_categories.delete");
   const categoriesQ = useCourseCategories(open);
   const create = useCreateCourseCategory();
   const update = useUpdateCourseCategory();
@@ -77,9 +81,6 @@ export function CategoryManagerDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Course categories</DialogTitle>
-          <DialogDescription>
-            Groupings (e.g. Marketing, Engineering) attachable to course offerings.
-          </DialogDescription>
         </DialogHeader>
 
         <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
@@ -99,35 +100,41 @@ export function CategoryManagerDialog({
                   <span
                     className={
                       cat.is_active
-                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 rounded-full px-2 py-0.5 text-xs font-semibold"
+                        ? "bg-emerald-500/10 text-emerald-700 rounded-full px-2 py-0.5 text-xs font-semibold"
                         : "bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-semibold"
                     }
                   >
                     {cat.is_active ? "Active" : "Inactive"}
                   </span>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="size-8"
-                    onClick={() =>
-                      setEditor({
-                        row: cat,
-                        name: cat.name,
-                        description: cat.description ?? "",
-                        is_active: cat.is_active,
-                      })
-                    }
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="size-8"
-                    onClick={() => setDeleting(cat)}
-                  >
-                    <Trash2 className="text-destructive size-4" />
-                  </Button>
+                  {canChange && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-8"
+                      aria-label={`Edit ${cat.name}`}
+                      onClick={() =>
+                        setEditor({
+                          row: cat,
+                          name: cat.name,
+                          description: cat.description ?? "",
+                          is_active: cat.is_active,
+                        })
+                      }
+                    >
+                      <Pencil className="size-4" />
+                    </Button>
+                  )}
+                  {canDelete && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-8"
+                      aria-label={`Delete ${cat.name}`}
+                      onClick={() => setDeleting(cat)}
+                    >
+                      <Trash2 className="text-destructive size-4" />
+                    </Button>
+                  )}
                 </div>
               </div>
             ))
@@ -136,13 +143,11 @@ export function CategoryManagerDialog({
           )}
         </div>
 
-        <Button
-          variant="outline"
-          onClick={() => setEditor(emptyEditor)}
-          disabled={editor != null}
-        >
-          <Plus /> New category
-        </Button>
+        {canAdd && (
+          <Button variant="outline" onClick={() => setEditor(emptyEditor)} disabled={editor != null}>
+            <Plus /> New category
+          </Button>
+        )}
 
         {/* create / edit */}
         <Dialog open={editor != null} onOpenChange={(o) => !o && setEditor(null)}>

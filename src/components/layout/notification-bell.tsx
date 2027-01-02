@@ -1,5 +1,7 @@
-import { Bell, TriangleAlert, Upload, Wallet } from "lucide-react";
+import { Bell } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -7,38 +9,46 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useDataSource } from "@/context/data-source";
 import {
   useMarkAllNotificationsRead,
   useMarkNotificationRead,
   useNotifications,
   useUnreadCount,
 } from "@/hooks/use-notifications";
+import { useAuth } from "@/context/auth";
+import { playChime, primeChime } from "@/lib/chime";
 import { cn } from "@/lib/utils";
+import type { ApiNotification } from "@/types";
 
-/** Static preview shown on the Mock data source. */
-const MOCK_NOTICES = [
-  {
-    icon: TriangleAlert,
-    title: "4 overdue follow-ups",
-    meta: "Two hot leads need action today.",
-    tone: "text-destructive bg-destructive/10",
-  },
-  {
-    icon: Wallet,
-    title: "Payment received",
-    meta: "NPR 25,000 posted for Prithvi Man Singh.",
-    tone: "text-emerald-600 bg-emerald-500/10 dark:text-emerald-400",
-  },
-  {
-    icon: Upload,
-    title: "Import complete",
-    meta: "78 Facebook campaign leads are ready.",
-    tone: "text-brand bg-brand-fixed-dim/25",
-  },
-];
+primeChime();
 
-/** Compact "time ago" using the real clock (leads-format TODAY is frozen). */
+/**
+ * Sound and a toast when a new missed follow-up alert arrives. The newest
+ * alert already announced is kept per user in this browser, so each one
+ * sounds once, even after a reload.
+ */
+function useMissedFollowUpAlert(items: ApiNotification[], onOpen: (n: ApiNotification) => void) {
+  const { user } = useAuth();
+  const openRef = useRef(onOpen);
+  openRef.current = onOpen;
+  useEffect(() => {
+    if (!user) return;
+    const key = `crm:missed-followup-alert:${user.id}`;
+    const seen = Number(localStorage.getItem(key) ?? 0);
+    const fresh = items.filter((n) => n.kind === "followup_missed" && !n.is_read && n.id > seen);
+    if (fresh.length === 0) return;
+    localStorage.setItem(key, String(Math.max(...fresh.map((n) => n.id))));
+    playChime();
+    const newest = fresh[0];
+    toast.warning(fresh.length > 1 ? `${fresh.length} missed follow-ups` : newest.title, {
+      description: newest.message,
+      duration: 15_000,
+      action: newest.link ? { label: "Open", onClick: () => openRef.current(newest) } : undefined,
+    });
+  }, [items, user]);
+}
+
+/** Compact "time ago" using the real clock. */
 function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
   const m = Math.round(diff / 60000);
@@ -50,33 +60,35 @@ function timeAgo(iso: string): string {
   return `${d}d ago`;
 }
 
+const EMPTY: ApiNotification[] = [];
+
 export function NotificationBell() {
-  const { source } = useDataSource();
-  const isApi = source === "api";
   const navigate = useNavigate();
 
-  const listQ = useNotifications(isApi);
-  const countQ = useUnreadCount(isApi);
+  const listQ = useNotifications();
+  const countQ = useUnreadCount();
   const markRead = useMarkNotificationRead();
   const markAll = useMarkAllNotificationsRead();
 
-  const items = listQ.data?.results ?? [];
-  const unread = isApi ? (countQ.data ?? 0) : MOCK_NOTICES.length;
+  const items = listQ.data?.results;
+  const unread = countQ.data ?? 0;
 
   function open(id: number, link: string | null, isRead: boolean) {
     if (!isRead) markRead.mutate(id);
     if (link) navigate(link);
   }
 
+  useMissedFollowUpAlert(items ?? EMPTY, (n) => open(n.id, n.link, n.is_read));
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="hover:bg-surface-container-low relative cursor-pointer rounded-full p-2 transition-all active:scale-95"
+          className="hover:bg-muted relative inline-flex size-9 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           aria-label="Notifications"
         >
-          <Bell className="text-muted-foreground size-5" />
+          <Bell className="size-5 text-neutral-600" />
           {unread > 0 && (
             <span className="bg-destructive text-destructive-foreground absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold">
               {unread > 9 ? "9+" : unread}
@@ -87,74 +99,65 @@ export function NotificationBell() {
       <DropdownMenuContent align="end" className="w-80">
         <DropdownMenuLabel className="flex items-center justify-between">
           <span>Notifications</span>
-          {isApi ? (
-            unread > 0 && (
-              <button
-                type="button"
-                className="text-brand text-xs font-medium hover:underline"
-                onClick={() => markAll.mutate()}
-                disabled={markAll.isPending}
-              >
-                Mark all read
-              </button>
-            )
-          ) : (
-            <span className="text-muted-foreground text-xs font-normal">{unread} new</span>
+          {unread > 0 && (
+            <button
+              type="button"
+              className="text-brand text-xs font-medium hover:underline"
+              onClick={() => markAll.mutate()}
+              disabled={markAll.isPending}
+            >
+              Mark all read
+            </button>
           )}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
 
-        {/* Mock preview */}
-        {!isApi && (
-          <div className="space-y-1 p-1">
-            {MOCK_NOTICES.map((n) => (
-              <div key={n.title} className="hover:bg-surface-container-low flex gap-3 rounded-md p-2">
-                <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-full", n.tone)}>
-                  <n.icon className="size-4" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{n.title}</p>
-                  <p className="text-muted-foreground text-xs">{n.meta}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Live */}
-        {isApi && (
-          <div className="max-h-96 space-y-1 overflow-y-auto p-1">
-            {listQ.isLoading && (
-              <p className="text-muted-foreground p-4 text-center text-sm">Loading…</p>
-            )}
-            {!listQ.isLoading && items.length === 0 && (
-              <p className="text-muted-foreground p-6 text-center text-sm">You're all caught up.</p>
-            )}
-            {items.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                onClick={() => open(n.id, n.link, n.is_read)}
+        <div className="max-h-96 space-y-1 overflow-y-auto p-1">
+          {listQ.isLoading && (
+            <p className="text-muted-foreground p-4 text-center text-sm">
+              Loading…
+            </p>
+          )}
+          {!listQ.isLoading && (items ?? EMPTY).length === 0 && (
+            <p className="text-muted-foreground p-6 text-center text-sm">
+              You're all caught up.
+            </p>
+          )}
+          {(items ?? EMPTY).map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={() => open(n.id, n.link, n.is_read)}
+              className={cn(
+                "hover:bg-surface-container-low flex w-full gap-3 rounded-md p-2 text-left",
+                !n.is_read && "bg-brand-fixed-dim/10",
+              )}
+            >
+              <span
                 className={cn(
-                  "hover:bg-surface-container-low flex w-full gap-3 rounded-md p-2 text-left",
-                  !n.is_read && "bg-brand-fixed-dim/10",
+                  "mt-1 size-2 shrink-0 rounded-full",
+                  n.is_read ? "bg-transparent" : "bg-brand",
                 )}
-              >
-                <span
+              />
+              <div className="min-w-0 flex-1">
+                <p
                   className={cn(
-                    "mt-1 size-2 shrink-0 rounded-full",
-                    n.is_read ? "bg-transparent" : "bg-brand",
+                    "text-sm",
+                    n.is_read ? "font-medium" : "font-semibold",
                   )}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className={cn("text-sm", n.is_read ? "font-medium" : "font-semibold")}>{n.title}</p>
-                  <p className="text-muted-foreground line-clamp-2 text-xs">{n.message}</p>
-                  <p className="text-muted-foreground mt-0.5 text-[11px]">{timeAgo(n.created_at)}</p>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
+                >
+                  {n.title}
+                </p>
+                <p className="text-muted-foreground line-clamp-2 text-xs">
+                  {n.message}
+                </p>
+                <p className="text-muted-foreground mt-0.5 text-[11px]">
+                  {timeAgo(n.created_at)}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { GraduationCap } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -6,7 +6,6 @@ import { Combobox } from "@/components/ui/combobox";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -21,539 +20,514 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useRole } from "@/context/role";
 import { useCourses } from "@/hooks/use-courses";
+import { ShiftChips } from "@/components/shift-chips";
 import { useCourseBatches } from "@/hooks/use-batches";
 import { useLeadOptions } from "@/hooks/use-lead-options";
-import {
-  useAddEnrollment,
-  useAddPayment,
-  usePayment,
-  useUpdateEnrollment,
-  useUpdatePayment,
-  useLeadEnrollments,
-} from "@/hooks/use-leads";
-import type {
-  ApiEnrollment,
-  ApiEnrollmentPayload,
-  ApiEnrollmentStatus,
-  ApiPayment,
-  ApiPaymentMethod,
-  ApiPaymentPayload,
-  ApiPaymentStatus,
-} from "@/types/leads-api";
-import { toNepalIso } from "@/lib/leads-format";
+import { useAddPayment, useLeadEnrollments, useUpdateEnrollment } from "@/hooks/use-leads";
+import type { ApiEnrollment, ApiEnrollmentPayload, ApiPaymentPayload } from "@/types/leads-api";
+import { formatDateToNepalIso, formatNPR, toNepalIso } from "@/lib/leads-format";
+import { batchOption, localToday, takesNoOne } from "@/lib/seats";
+import { EnrollDialog } from "./enroll-dialog";
+import { lastAccount } from "@/lib/last-account";
+import { AccountChips, PillButton } from "./payment-fields";
 
-const ENR_STATUS: ApiEnrollmentStatus[] = [
-  "pending",
-  "confirmed",
-  "active",
-  "completed",
-  "cancelled",
-  "dropped_out",
-  "transferred",
-];
-const PAY_METHODS: ApiPaymentMethod[] = ["cash", "esewa", "khalti", "bank_transfer", "card", "connectips"];
-const PAY_STATUS: ApiPaymentStatus[] = ["pending", "successful", "failed", "refunded", "voided"];
+const round = (n: number) => Math.round(n * 100) / 100;
 
-function num(a: string, b: string) {
-  return String((Number(a || "0") - Number(b || "0") - 0).toFixed(2));
+/** A short error under a field. */
+function FieldError({ children }: { children?: string | null }) {
+  if (!children) return null;
+  return <p className="text-destructive text-xs">{children}</p>;
 }
 
+/** Why a payment amount can't be taken, checked against what is left to pay. */
+function paymentAmountError(amount: string | undefined, left: number | null) {
+  if (left == null) return null;
+  if (left <= 0) return "Nothing left to pay";
+  if (Number(amount) > left) return `More than left to pay (${formatNPR(left)})`;
+  return null;
+}
+
+/**
+ * Edit an enrollment. New enrollments are made with Convert to student
+ * (EnrollDialog). The price is the listed fee less one discount, and it can
+ * change only while the enrollment is pending and unpaid.
+ */
 export function EnrollmentDialog({
   open,
   onClose,
   leadId,
-  primaryCourseId,
   enrollment,
-  allowLeadPick = false,
-  onCreated,
 }: {
   open: boolean;
   onClose: () => void;
   leadId?: number;
-  primaryCourseId?: number | null;
-  /** Pass an existing enrollment to edit it (PATCH) instead of creating one. */
-  enrollment?: ApiEnrollment | null;
-  /** Show an inline Lead picker (global create flow) when no `leadId` is preset. */
-  allowLeadPick?: boolean;
-  /** Fires with the created record — lets a caller select it straight away. */
-  onCreated?: (created: ApiEnrollment) => void;
+  enrollment: ApiEnrollment | null;
 }) {
-  const [f, setF] = useState<ApiEnrollmentPayload>({});
-  const isEdit = !!enrollment;
-  const needsLead = allowLeadPick && !isEdit;
-  const [pickedLeadId, setPickedLeadId] = useState<string>("");
-  const [leadSearch, setLeadSearch] = useState("");
-  const effectiveLeadId = leadId ?? (pickedLeadId ? Number(pickedLeadId) : undefined);
-
-  const leadOptionsQ = useLeadOptions(open && needsLead ? leadSearch : "");
-  const coursesQ = useCourses(1, 100, "");
-  const courses = useMemo(() => coursesQ.data?.results ?? [], [coursesQ.data]);
-  const batchesQ = useCourseBatches(
-    { course: f.course, page_size: 100, is_active: true },
-    !!f.course,
-  );
-  const batches = useMemo(() => batchesQ.data?.results ?? [], [batchesQ.data]);
-  const addEnrollment = useAddEnrollment(effectiveLeadId);
-  const updateEnrollment = useUpdateEnrollment(leadId);
-  const saving = addEnrollment.isPending || updateEnrollment.isPending;
-
-  useEffect(() => {
-    if (!open) return;
-    setPickedLeadId("");
-    setLeadSearch("");
-    if (enrollment) {
-      setF({
-        course: enrollment.course,
-        batch: enrollment.batch,
-        student: enrollment.student,
-        enrollment_date: enrollment.enrollment_date ?? new Date().toISOString().slice(0, 10),
-        status: enrollment.status,
-        listed_fee: enrollment.listed_fee,
-        standard_discount: enrollment.standard_discount,
-        additional_discount: enrollment.additional_discount,
-        agreed_amount: enrollment.agreed_amount,
-        remarks: enrollment.remarks ?? "",
-      });
-      return;
-    }
-    setF({
-      course: primaryCourseId ?? undefined,
-      batch: undefined,
-      enrollment_date: new Date().toISOString().slice(0, 10),
-      status: "active",
-      listed_fee: "0",
-      standard_discount: "0",
-      additional_discount: "0",
-      agreed_amount: "0",
-      remarks: "",
-    });
-  }, [open, primaryCourseId, enrollment]);
-
-  const set = <K extends keyof ApiEnrollmentPayload>(k: K, v: ApiEnrollmentPayload[K]) =>
-    setF((p) => ({ ...p, [k]: v }));
-
-  // Keep agreed = listed - standard - additional as a helpful default.
-  const agreedAuto = num(num(f.listed_fee ?? "0", f.standard_discount ?? "0"), f.additional_discount ?? "0");
-
-  function submit() {
-    if (needsLead && !effectiveLeadId) {
-      toast.error("Pick a lead first.");
-      return;
-    }
-    if (!f.course) return;
-    const payload = { ...f, agreed_amount: f.agreed_amount || agreedAuto };
-    if (enrollment) {
-      updateEnrollment.mutate({ id: enrollment.id, payload }, { onSuccess: () => onClose() });
-      return;
-    }
-    addEnrollment.mutate(payload, {
-      onSuccess: (created) => {
-        onCreated?.(created);
-        onClose();
-      },
-    });
-  }
-
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open={open && enrollment != null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? "Edit enrollment" : "Create enrollment"}</DialogTitle>
-          <DialogDescription>Record the lead, course, batch, and agreed fee.</DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-4 py-2 sm:grid-cols-2">
-          {needsLead && (
-            <div className="grid gap-2 sm:col-span-2">
-              <Label required>Lead</Label>
-              <Combobox
-                value={pickedLeadId}
-                onChange={setPickedLeadId}
-                onSearchChange={setLeadSearch}
-                options={leadOptionsQ.options}
-                loading={leadOptionsQ.isLoading && !!leadSearch}
-                placeholder="Search leads by name or phone…"
-                searchPlaceholder="Type to search…"
-                emptyText="No leads match."
-              />
-            </div>
-          )}
-          <div className="grid gap-2 sm:col-span-2">
-            <Label required>Course</Label>
-            <Select
-              value={f.course != null ? String(f.course) : undefined}
-              onValueChange={(v) =>
-                setF((p) => ({
-                  ...p,
-                  course: Number(v),
-                  batch: undefined,
-                }))
-              }
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="Select course" />
-              </SelectTrigger>
-              <SelectContent>
-                {courses.map((c) => (
-                  <SelectItem key={c.id} value={String(c.id)}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label>Course Batch</Label>
-            <Select
-              value={f.batch != null ? String(f.batch) : undefined}
-              onValueChange={(v) => {
-                setF((p) => ({
-                  ...p,
-                  batch: Number(v),
-                }));
-              }}
-              disabled={!f.course || batchesQ.isLoading}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder={f.course ? "Select course batch" : "Select a course first"} />
-              </SelectTrigger>
-              <SelectContent>
-                {batches.map((b) => (
-                  <SelectItem key={b.id} value={String(b.id)}>
-                    {b.coursebatch_id} — {b.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Enrollment date</Label>
-            <Input type="date" value={f.enrollment_date ?? ""} onChange={(e) => set("enrollment_date", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Status</Label>
-            <Select value={f.status ?? "active"} onValueChange={(v) => set("status", v as ApiEnrollmentStatus)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ENR_STATUS.map((s) => (
-                  <SelectItem key={s} value={s} className="capitalize">
-                    {s.replace(/_/g, " ")}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Listed fee</Label>
-            <Input type="number" value={f.listed_fee ?? ""} onChange={(e) => set("listed_fee", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Standard discount</Label>
-            <Input type="number" value={f.standard_discount ?? ""} onChange={(e) => set("standard_discount", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Additional discount</Label>
-            <Input type="number" value={f.additional_discount ?? ""} onChange={(e) => set("additional_discount", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Agreed amount</Label>
-            <Input
-              type="number"
-              value={f.agreed_amount ?? ""}
-              onChange={(e) => set("agreed_amount", e.target.value)}
-              placeholder={agreedAuto}
-            />
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label>Remarks</Label>
-            <Textarea rows={2} value={f.remarks ?? ""} onChange={(e) => set("remarks", e.target.value)} />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="brand" onClick={submit} disabled={saving}>
-            {saving ? "Saving…" : isEdit ? "Save Changes" : "Create Enrollment"}
-          </Button>
-        </DialogFooter>
+        {open && enrollment && (
+          <EditEnrollmentForm key={enrollment.id} leadId={leadId} enrollment={enrollment} onClose={onClose} />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-export function PaymentDialog({
-  open,
-  onClose,
+function EditEnrollmentForm({
   leadId,
-  enrollmentApiId,
-  payment,
-  allowLeadPick = false,
+  enrollment,
+  onClose,
 }: {
-  open: boolean;
-  onClose: () => void;
   leadId?: number;
-  enrollmentApiId?: number;
-  /** Pass an existing payment to correct it (PATCH) instead of recording a new one. */
-  payment?: ApiPayment | null;
-  /** Inline Lead + Enrollment pickers (global flow) when not preset from context. */
-  allowLeadPick?: boolean;
+  enrollment: ApiEnrollment;
+  onClose: () => void;
 }) {
-  const [f, setF] = useState<ApiPaymentPayload>({});
-  const isEdit = !!payment;
-  const needsPickers = allowLeadPick && !isEdit;
-  const [pickedLeadId, setPickedLeadId] = useState("");
-  const [pickedEnrollmentId, setPickedEnrollmentId] = useState("");
-  const [leadSearch, setLeadSearch] = useState("");
-  /** Inline "create enrollment" so a lead with none doesn't dead-end this flow. */
-  const [enrollOpen, setEnrollOpen] = useState(false);
-  const effectiveLeadId = leadId ?? (pickedLeadId ? Number(pickedLeadId) : undefined);
-  const effectiveEnrollmentId =
-    enrollmentApiId ?? (pickedEnrollmentId ? Number(pickedEnrollmentId) : undefined);
+  const wasPending = enrollment.status === "pending";
+  // The price can change until the enrollment is confirmed or something is paid.
+  const priceLocked = !(wasPending && Number(enrollment.total_paid ?? 0) === 0);
+  // Once confirmed, the course and the money batch are fixed.
+  const seatLocked = !wasPending;
 
-  const leadOptionsQ = useLeadOptions(open && needsPickers ? leadSearch : "");
-  const enrollmentsQ = useLeadEnrollments(needsPickers ? effectiveLeadId : undefined);
-  const enrollments = enrollmentsQ.enrollments;
-  const addPayment = useAddPayment(effectiveLeadId, effectiveEnrollmentId);
-  const updatePayment = useUpdatePayment(effectiveLeadId, effectiveEnrollmentId);
-  const saving = addPayment.isPending || updatePayment.isPending;
+  const [course, setCourse] = useState<number>(enrollment.course);
+  const [batch, setBatch] = useState<number | null>(enrollment.batch);
+  const [shift, setShift] = useState(enrollment.shift != null ? String(enrollment.shift) : "");
+  const [date, setDate] = useState(enrollment.enrollment_date ?? localToday());
+  const [remarks, setRemarks] = useState(enrollment.remarks ?? "");
+  const savedDiscount = round(Number(enrollment.listed_fee) - Number(enrollment.agreed_amount));
+  const [discount, setDiscount] = useState(savedDiscount ? String(savedDiscount) : "");
 
-  useEffect(() => {
-    if (!open) return;
-    setPickedLeadId("");
-    setPickedEnrollmentId("");
-    setLeadSearch("");
-    setEnrollOpen(false);
-    if (payment) {
-      setF({
-        amount: payment.amount,
-        payment_date: payment.payment_date,
-        payment_method: payment.payment_method,
-        status: payment.status,
-        transaction_reference: payment.transaction_reference ?? "",
-        notes: payment.notes ?? "",
-      });
-      return;
-    }
-    setF({
-      amount: "",
-      payment_date: new Date().toISOString(),
-      payment_method: "esewa",
-      status: "successful",
-      transaction_reference: "",
-      notes: "",
-    });
-  }, [open, payment]);
+  const coursesQ = useCourses(1, 100, "");
+  const courses = useMemo(() => coursesQ.data?.results ?? [], [coursesQ.data]);
+  // Closed batches take no one new, so they are not offered.
+  const batchesQ = useCourseBatches(
+    {
+      course,
+      page_size: 100,
+      is_active: true,
+      status: ["upcoming", "running"],
+    },
+    !seatLocked,
+  );
+  const batches = useMemo(() => batchesQ.data?.results ?? [], [batchesQ.data]);
+  const chosenBatch = batches.find((b) => b.id === batch);
+  // The saved batch may be closed or inactive now; still show its name.
+  const savedBatchMissing = enrollment.batch != null && !batches.some((b) => b.id === enrollment.batch);
 
-  // Pre-select when the chosen lead has exactly one enrollment.
-  useEffect(() => {
-    if (!needsPickers || pickedEnrollmentId) return;
-    if (enrollments.length === 1) setPickedEnrollmentId(String(enrollments[0].id));
-  }, [needsPickers, enrollments, pickedEnrollmentId]);
+  // A new course brings its own price; the server sets it the same way.
+  const listed =
+    course !== enrollment.course
+      ? Number(courses.find((c) => c.id === course)?.full_amount ?? 0)
+      : Number(enrollment.listed_fee);
+  const discountN = Number(discount || 0);
+  const discountError = priceLocked
+    ? null
+    : discountN < 0
+      ? "Can't be below 0"
+      : discountN > listed
+        ? `More than the listed fee (${formatNPR(listed)})`
+        : null;
+  const total = priceLocked ? Number(enrollment.agreed_amount) : Math.max(round(listed - discountN), 0);
 
-  const set = <K extends keyof ApiPaymentPayload>(k: K, v: ApiPaymentPayload[K]) =>
-    setF((p) => ({ ...p, [k]: v }));
+  const update = useUpdateEnrollment(leadId);
 
   function submit() {
-    if (needsPickers && (!effectiveLeadId || !effectiveEnrollmentId)) {
-      toast.error("Pick a lead and its enrollment first.");
+    if (!date) {
+      toast.error("Pick the enrollment date.");
       return;
     }
-    if (!f.amount) return;
-    if (payment) {
-      updatePayment.mutate({ id: payment.id, payload: f }, { onSuccess: () => onClose() });
-      return;
-    }
-    addPayment.mutate(f, { onSuccess: () => onClose() });
+    const payload: ApiEnrollmentPayload = {
+      course,
+      batch,
+      ...(seatLocked ? {} : { shift: shift ? Number(shift) : null }),
+      enrollment_date: date,
+      remarks,
+      ...(priceLocked
+        ? {}
+        : { standard_discount: String(discountN), additional_discount: "0", agreed_amount: String(total) }),
+    };
+    update.mutate({ id: enrollment.id, payload }, { onSuccess: onClose });
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? "Correct payment" : "Record payment"}</DialogTitle>
-          <DialogDescription>
-            {isEdit
-              ? "Marking a pending payment successful issues its receipt now. Editing an already-successful payment does not reissue one."
-              : "Totals recalculate from successful payments."}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-4 py-2 sm:grid-cols-2">
-          {needsPickers && (
-            <>
-              <div className="grid gap-2 sm:col-span-2">
-                <Label required>Lead</Label>
-                <Combobox
-                  value={pickedLeadId}
-                  onChange={(v) => {
-                    setPickedLeadId(v);
-                    setPickedEnrollmentId("");
-                  }}
-                  onSearchChange={setLeadSearch}
-                  options={leadOptionsQ.options}
-                  loading={leadOptionsQ.isLoading && !!leadSearch}
-                  placeholder="Search leads by name or phone…"
-                  searchPlaceholder="Type to search…"
-                  emptyText="No leads match."
-                />
-              </div>
-              <div className="grid gap-2 sm:col-span-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label required>Enrollment</Label>
-                  {effectiveLeadId && enrollments.length > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-muted-foreground -my-1 h-7"
-                      onClick={() => setEnrollOpen(true)}
-                    >
-                      <Plus /> New
-                    </Button>
-                  )}
-                </div>
-                <Select
-                  value={pickedEnrollmentId || undefined}
-                  onValueChange={setPickedEnrollmentId}
-                  disabled={!effectiveLeadId || enrollmentsQ.isLoading}
-                >
-                  <SelectTrigger>
-                    <SelectValue
-                      placeholder={
-                        !effectiveLeadId
-                          ? "Pick a lead first"
-                          : enrollmentsQ.isLoading
-                            ? "Loading enrollments…"
-                            : "Select enrollment"
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {enrollments.map((e) => (
-                      <SelectItem key={e.id} value={String(e.id)}>
-                        {e.course_name ?? "Course"}
-                        {e.batch_name ? ` — ${e.batch_name}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {effectiveLeadId && !enrollmentsQ.isLoading && enrollments.length === 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-2.5">
-                    <p className="text-muted-foreground text-xs">
-                      This lead has no enrollments yet — payments are recorded against one.
-                    </p>
-                    <Button size="sm" variant="outline" onClick={() => setEnrollOpen(true)}>
-                      <Plus /> Create Enrollment
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-          <div className="grid gap-2">
-            <Label required>Amount</Label>
-            <Input type="number" value={f.amount ?? ""} onChange={(e) => set("amount", e.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label>Date</Label>
-            <Input
-              type="datetime-local"
-              value={f.payment_date ? f.payment_date.slice(0, 16) : ""}
-              onChange={(e) => set("payment_date", toNepalIso(e.target.value))}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label>Method</Label>
-            <Select value={f.payment_method ?? "esewa"} onValueChange={(v) => set("payment_method", v as ApiPaymentMethod)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PAY_METHODS.map((m) => (
-                  <SelectItem key={m} value={m} className="capitalize">
-                    {m.replace(/_/g, " ")}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2">
-            <Label>Status</Label>
-            <Select value={f.status ?? "successful"} onValueChange={(v) => set("status", v as ApiPaymentStatus)}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PAY_STATUS.map((s) => (
-                  <SelectItem key={s} value={s} className="capitalize">
-                    {s}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label>Transaction reference</Label>
-            <Input value={f.transaction_reference ?? ""} onChange={(e) => set("transaction_reference", e.target.value)} />
-          </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label>Notes</Label>
-            <Textarea rows={2} value={f.notes ?? ""} onChange={(e) => set("notes", e.target.value)} />
-          </div>
+    <>
+      <DialogHeader>
+        <DialogTitle>Edit enrollment</DialogTitle>
+      </DialogHeader>
+      <div className="grid gap-4 py-2 sm:grid-cols-2">
+        <div className="grid min-w-0 gap-2">
+          <Label htmlFor="edit-enrollment-course" required>
+            Course
+          </Label>
+          <Select
+            disabled={seatLocked}
+            value={String(course)}
+            onValueChange={(v) => {
+              setCourse(Number(v));
+              setBatch(null);
+            }}
+          >
+            <SelectTrigger id="edit-enrollment-course" className="min-w-0 [&>span]:truncate">
+              <SelectValue placeholder={enrollment.course_name ?? "Select course"} />
+            </SelectTrigger>
+            <SelectContent>
+              {courses.map((c) => (
+                <SelectItem key={c.id} value={String(c.id)}>
+                  {c.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="brand" onClick={submit} disabled={saving}>
-            {saving ? "Saving…" : isEdit ? "Save Changes" : "Record Payment"}
-          </Button>
-        </DialogFooter>
-
-        {/* Nested so the half-filled payment form survives creating the enrollment. */}
-        <EnrollmentDialog
-          open={enrollOpen}
-          onClose={() => setEnrollOpen(false)}
-          leadId={effectiveLeadId}
-          onCreated={(created) => setPickedEnrollmentId(String(created.id))}
-        />
-      </DialogContent>
-    </Dialog>
+        <div className="grid min-w-0 gap-2">
+          <Label htmlFor="edit-enrollment-batch">Batch</Label>
+          <Select
+            value={batch != null ? String(batch) : undefined}
+            onValueChange={(v) => {
+              setBatch(Number(v));
+              setShift("");
+            }}
+            disabled={seatLocked || batchesQ.isLoading}
+          >
+            <SelectTrigger id="edit-enrollment-batch" className="min-w-0 [&>span]:truncate">
+              <SelectValue placeholder="Select batch" />
+            </SelectTrigger>
+            <SelectContent>
+              {savedBatchMissing && enrollment.batch != null && (
+                <SelectItem value={String(enrollment.batch)}>
+                  {enrollment.batch_name ?? `Batch #${enrollment.batch}`}
+                </SelectItem>
+              )}
+              {batches.map((b) => (
+                <SelectItem key={b.id} value={String(b.id)} disabled={takesNoOne(b) && b.id !== enrollment.batch}>
+                  {batchOption(b)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {!seatLocked && chosenBatch && takesNoOne(chosenBatch) && chosenBatch.id !== enrollment.batch && (
+            <FieldError>{chosenBatch.capacity == null ? "This batch has no seats set." : "This batch is full."}</FieldError>
+          )}
+        </div>
+        {!seatLocked && (
+          <div className="sm:col-span-2">
+            <ShiftChips batch={chosenBatch} value={shift} onChange={setShift} />
+          </div>
+        )}
+        <div className="grid gap-2 sm:col-span-2">
+          <Label htmlFor="edit-enrollment-date" required>
+            Enrollment date
+          </Label>
+          <Input id="edit-enrollment-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </div>
+        {/* The price is fixed once confirmed or paid; later changes are money entries with a reason. */}
+        <div className="grid gap-2">
+          <Label htmlFor="edit-enrollment-fee">Listed fee</Label>
+          <Input id="edit-enrollment-fee" value={formatNPR(listed)} readOnly disabled />
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="edit-enrollment-discount">Discount</Label>
+          <Input
+            id="edit-enrollment-discount"
+            type="number"
+            inputMode="decimal"
+            min={0}
+            placeholder="0"
+            value={discount}
+            disabled={priceLocked}
+            onChange={(e) => setDiscount(e.target.value)}
+          />
+          <FieldError>{discountError}</FieldError>
+        </div>
+        <div className="bg-muted/60 flex items-baseline justify-between gap-3 rounded-lg px-3 py-2.5 sm:col-span-2">
+          <span className="text-muted-foreground text-sm">Total to receive</span>
+          <span className="font-headline text-xl font-semibold tabular-nums">{formatNPR(total)}</span>
+        </div>
+        <div className="grid gap-2 sm:col-span-2">
+          <Label htmlFor="edit-enrollment-remarks">Remarks</Label>
+          <Textarea id="edit-enrollment-remarks" rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
+        </div>
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          loading={update.isPending}
+          variant="brand"
+          onClick={submit}
+          disabled={update.isPending || !!discountError}
+        >
+          Save changes
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
 /**
- * Correct a payment when only its ids are known (the flat `/api/payments/`
- * register). Fetches the full record first so `notes` survives the PATCH.
+ * Record a payment. Payments are never edited: a wrong one is voided (with a
+ * reason) from its row, and the right one recorded again here. Without a
+ * preset enrollment, the lead's enrollments are offered; a lead with none is
+ * converted to a student first, which takes the first payment.
  */
-export function EditPaymentDialog({
+export function PaymentDialog({
   open,
   onClose,
   leadId,
-  enrollmentId,
-  paymentId,
+  leadName,
+  converted,
+  primaryCourseId,
+  enrollmentApiId,
+  allowLeadPick = false,
 }: {
   open: boolean;
   onClose: () => void;
   leadId?: number;
-  enrollmentId?: number;
-  paymentId?: number;
+  leadName?: string;
+  converted?: boolean;
+  primaryCourseId?: number | null;
+  enrollmentApiId?: number;
+  /** Pick the lead in the dialog when none is preset. */
+  allowLeadPick?: boolean;
 }) {
-  const { payment } = usePayment(
-    open ? leadId : undefined,
-    open ? enrollmentId : undefined,
-    open ? paymentId : undefined,
-  );
-  if (!open || !payment) return null;
   return (
-    <PaymentDialog
-      key={payment.id}
-      open
-      onClose={onClose}
-      leadId={leadId}
-      enrollmentApiId={enrollmentId}
-      payment={payment}
-    />
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        {open && (
+          <PaymentForm
+            onClose={onClose}
+            leadId={leadId}
+            leadName={leadName}
+            converted={converted}
+            primaryCourseId={primaryCourseId}
+            enrollmentApiId={enrollmentApiId}
+            allowLeadPick={allowLeadPick}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PaymentForm({
+  onClose,
+  leadId,
+  leadName,
+  converted,
+  primaryCourseId,
+  enrollmentApiId,
+  allowLeadPick,
+}: {
+  onClose: () => void;
+  leadId?: number;
+  leadName?: string;
+  converted?: boolean;
+  primaryCourseId?: number | null;
+  enrollmentApiId?: number;
+  allowLeadPick: boolean;
+}) {
+  const { can } = useRole();
+  const pickLead = allowLeadPick && leadId == null;
+  const [pickedLeadId, setPickedLeadId] = useState("");
+  const [pickedEnrollmentId, setPickedEnrollmentId] = useState("");
+  const [leadSearch, setLeadSearch] = useState("");
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const effectiveLeadId = leadId ?? (pickedLeadId ? Number(pickedLeadId) : undefined);
+  const effectiveEnrollmentId = enrollmentApiId ?? (pickedEnrollmentId ? Number(pickedEnrollmentId) : undefined);
+
+  const leadOptionsQ = useLeadOptions(pickLead ? leadSearch : "");
+  const enrollmentsQ = useLeadEnrollments(effectiveLeadId);
+  // Money comes in on an enrollment that is still open.
+  const enrollments = enrollmentsQ.enrollments.filter((e) => e.status !== "cancelled");
+  const target = enrollmentsQ.enrollments.find((e) => e.id === effectiveEnrollmentId);
+  const left = target ? Number(target.remaining_amount) : null;
+
+  const [amount, setAmount] = useState("");
+  // Local time with the Nepal offset, so the box shows the time on the clock.
+  const [paidAt, setPaidAt] = useState(() => formatDateToNepalIso(new Date()));
+  const [account, setAccount] = useState<number | null>(lastAccount);
+  const [reference, setReference] = useState("");
+  const [notes, setNotes] = useState("");
+  const amountError = amount ? paymentAmountError(amount, left) : left != null && left <= 0 ? "Nothing left to pay" : null;
+  const addPayment = useAddPayment(effectiveLeadId, effectiveEnrollmentId);
+  const saving = addPayment.isPending;
+
+  // Pick the enrollment when the lead has just one.
+  useEffect(() => {
+    if (enrollmentApiId != null || pickedEnrollmentId) return;
+    if (enrollments.length === 1) setPickedEnrollmentId(String(enrollments[0].id));
+  }, [enrollmentApiId, enrollments, pickedEnrollmentId]);
+
+  function submit() {
+    if (!effectiveLeadId || !effectiveEnrollmentId) {
+      toast.error("Pick a lead and its enrollment first.");
+      return;
+    }
+    if (!(Number(amount) > 0)) {
+      toast.error("Enter the amount.");
+      return;
+    }
+    if (account == null) {
+      toast.error("Pick an account.");
+      return;
+    }
+    const payload: ApiPaymentPayload = {
+      amount,
+      payment_date: paidAt,
+      account,
+      status: "successful",
+      transaction_reference: reference.trim(),
+      notes: notes.trim(),
+    };
+    addPayment.mutate(payload, { onSuccess: onClose });
+  }
+
+  const noEnrollments = effectiveLeadId != null && !enrollmentsQ.isLoading && enrollments.length === 0;
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Record payment</DialogTitle>
+      </DialogHeader>
+      <div className="grid gap-4 py-2 sm:grid-cols-2">
+        {pickLead && (
+          <div className="grid gap-2 sm:col-span-2">
+            <Label required>Lead</Label>
+            <Combobox
+              value={pickedLeadId}
+              onChange={(v) => {
+                setPickedLeadId(v);
+                setPickedEnrollmentId("");
+              }}
+              onSearchChange={setLeadSearch}
+              options={leadOptionsQ.options}
+              loading={leadOptionsQ.isLoading && !!leadSearch}
+              placeholder="Search leads by name or phone…"
+              searchPlaceholder="Type to search…"
+              emptyText="No leads match."
+            />
+          </div>
+        )}
+        {enrollmentApiId == null && enrollments.length > 1 && (
+          <div className="grid gap-2 sm:col-span-2">
+            <Label htmlFor="payment-enrollment" required>
+              Enrollment
+            </Label>
+            <Select value={pickedEnrollmentId || undefined} onValueChange={setPickedEnrollmentId}>
+              <SelectTrigger id="payment-enrollment">
+                <SelectValue placeholder="Select enrollment" />
+              </SelectTrigger>
+              <SelectContent>
+                {enrollments.map((e) => (
+                  <SelectItem key={e.id} value={String(e.id)}>
+                    {e.course_name ?? "Course"}
+                    {e.batch_name ? ` — ${e.batch_name}` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {enrollmentApiId == null && enrollments.length === 1 && (
+          <p className="text-muted-foreground text-sm sm:col-span-2">
+            {[enrollments[0].course_name, enrollments[0].batch_name].filter(Boolean).join(" · ")}
+          </p>
+        )}
+        {noEnrollments ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3 sm:col-span-2">
+            <p className="text-muted-foreground text-sm">Not enrolled yet</p>
+            {can("enrollment.create") && (
+              <Button size="sm" variant="outline" onClick={() => setEnrollOpen(true)}>
+                <GraduationCap /> Convert to student
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="grid gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="payment-amount" required>
+                  Amount
+                </Label>
+                {left != null && left > 0 && (
+                  <PillButton className="-my-1 px-2 py-0.5" onClick={() => setAmount(String(left))}>
+                    Full
+                  </PillButton>
+                )}
+              </div>
+              <Input
+                id="payment-amount"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+              {amountError ? (
+                <FieldError>{amountError}</FieldError>
+              ) : (
+                left != null && <p className="text-muted-foreground text-xs">Left to pay {formatNPR(left)}</p>
+              )}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="payment-reference">Reference</Label>
+              <Input
+                id="payment-reference"
+                placeholder="Transaction ID"
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <AccountChips value={account} onChange={setAccount} />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="payment-date" required>
+                Date
+              </Label>
+              <Input
+                id="payment-date"
+                type="datetime-local"
+                value={paidAt.slice(0, 16)}
+                onChange={(e) => setPaidAt(toNepalIso(e.target.value))}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="payment-notes">Notes</Label>
+              <Input id="payment-notes" value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </div>
+          </>
+        )}
+      </div>
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        {!noEnrollments && (
+          <Button
+            loading={saving}
+            variant="brand"
+            onClick={submit}
+            disabled={saving || !!amountError || !effectiveEnrollmentId || account == null}
+          >
+            Record payment
+          </Button>
+        )}
+      </DialogFooter>
+
+      {/* Nested, so closing it after a save closes this dialog too. */}
+      <EnrollDialog
+        open={enrollOpen}
+        onClose={() => setEnrollOpen(false)}
+        onDone={onClose}
+        leadId={effectiveLeadId}
+        leadName={leadName}
+        converted={converted}
+        primaryCourseId={primaryCourseId}
+      />
+    </>
   );
 }
